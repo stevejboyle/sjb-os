@@ -520,6 +520,31 @@ func TestRestartRecoversReservation(t *testing.T) {
 	}
 }
 
+// The new ngfwd starts while the install is still checking its health (the
+// reservation holds): the bundle it installed is removed then, since the
+// install has read it and the staged entry is gone.
+func TestInstalledReservedBundleIsRemoved(t *testing.T) {
+	fx := setupUpdates(t, "")
+	d := fx.d
+	s := fx.stageNewer(t, "0.9.17-r01", t0)
+	if _, err := d.InstallUpdate(accounts.Root); err != nil {
+		t.Fatal(err)
+	}
+	p := fx.started[0]
+	in := &upgrade.Installer{Root: fx.root}
+	os.WriteFile(filepath.Join(fx.root, "etc/ngfw-version"), []byte(s.Version+"\n"), 0o644) // activated
+	d.SetUpdates(UpdateSource{Installer: in, UnitActive: func() bool { return true }, FreeBytes: func(string) (uint64, error) { return 1 << 40, nil }})
+	if in.Reserved() == nil {
+		t.Fatal("the reservation went while the install unit runs")
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Errorf("the installed bundle is still staged: %v", err)
+	}
+	if st := d.Updates(); st.Staged != nil || st.UpdateReady {
+		t.Errorf("still offered: %+v", st.Staged)
+	}
+}
+
 // The replay watermark: per server, durable across restarts, untouched by
 // failed checks, and never silently reset.
 func TestUpdateTrustState(t *testing.T) {

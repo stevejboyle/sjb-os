@@ -130,8 +130,12 @@ func (u *updatesState) tidyLocked() {
 	if s := u.check.Staged; s != nil {
 		keep[filepath.Base(u.pathOf(s))] = true
 	}
+	// A reserved bundle is kept until it is installed: once this version
+	// (or a newer one) runs, the install has read it, and it goes.
 	if r := u.src.Installer.Reserved(); r != nil && r.Path != "" {
-		keep[filepath.Base(r.Path)] = true
+		if cur, err := u.src.Installer.CurrentVersion(); err != nil || newer(r.Version, cur) {
+			keep[filepath.Base(r.Path)] = true
+		}
 	}
 	ents, _ := os.ReadDir(u.incoming())
 	for _, e := range ents {

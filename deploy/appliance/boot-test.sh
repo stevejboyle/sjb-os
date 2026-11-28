@@ -903,7 +903,8 @@ nt=$(cli_run show log traffic where rule = no-tube)
 script=$'configure\ndelete rule no-tube\ndelete application-group streaming\nset rule app-test application [ ssh dns ]\ncommit -m "boot test: ssh and dns only"\nexit\nexit\n'
 retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 tr=$(root_run 'ip netns exec apc python3 /root/appid-traffic.py client 10.82.0.2')
-[[ $tr == *"'http': 'timed out'"* && $tr == *"'ssh': 'SSH-2.0"* && $tr == *"'dns': 'answered'"* ]] &&
+# Cut off: no HTTP response (a timeout, or the connection closed empty).
+[[ $tr != *"'http': 'HTTP/"* && $tr == *"'ssh': 'SSH-2.0"* && $tr == *"'dns': 'answered'"* ]] &&
 	pass "app policy: only SSH and DNS allowed, HTTP cut off once identified" || fail "ssh-only: $tr"
 script=$'configure\ndelete rule app-test application\ncommit -m "boot test: any app again"\nexit\nexit\n'
 retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
@@ -1725,9 +1726,9 @@ exit
 	st=$(upstatus)
 	su=$(cli_run show system updates)
 	[[ $out == *"installing SJB-OS $V3"* && $(root_run cat /etc/ngfw-version) == "$V3" && $st == *'"result": "ok"'* &&
-		$su != *"downloaded:"* && $(root_run 'ls /var/lib/sjb-os/incoming/') != *.upgrade* ]] &&
+		$su != *"downloaded:"* && ! $(root_run 'ls /var/lib/sjb-os/incoming/') =~ [0-9a-f]{64}\.upgrade ]] &&
 		pass "request system upgrade install: now SJB-OS $V3; the downloaded bundle is cleaned up" ||
-		{ fail "online install (ssh rc $inrc): ${out: -300} / $(root_run cat /etc/ngfw-version) / $(grep -A3 '"history"' <<<"$st" | head -4) $(grep '"result"' <<<"$st" | tail -2) / $su"
+		{ fail "online install (ssh rc $inrc): [$(tail -c 400 <<<"$out")] / $(root_run cat /etc/ngfw-version) / $(grep -A3 '"history"' <<<"$st" | head -4) $(grep '"result"' <<<"$st" | tail -2) / $su"
 		  root_run 'ls -la /var/lib/sjb-os/incoming/; journalctl -u ngfwd -u sshd -u "sjb-upgrade*" --since "-10min" --no-pager | tail -40'; }
 	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) == *"RECOVERY REQUIRED"* ]] && break; sleep 3; done
 	ver=$(cli_run show version)

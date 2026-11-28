@@ -112,7 +112,14 @@ SH
 	# Debian packages shipped in the bundle install in the background, so
 	# they never hold up ngfwd or an upgrade's health check (OS updates
 	# included: fwctl packages install, see sjb-packages).
-	if compgen -G "$SHARE/packages/*.deb" >/dev/null && ! systemctl -q is-active sjb-packages; then
+	# An upgrade still waiting on that step (or stopped there) retries it
+	# even when no package is left to install: the step then completes it.
+	J=/var/lib/sjb-os/upgrade-journal.json
+	pkgs_pending=
+	if [[ -f $J ]] && grep -Eq '"op": *"upgrade"' "$J" && grep -Eq '"phase": *"(activated|packages|recovery-required)"' "$J"; then
+		pkgs_pending=1
+	fi
+	if { compgen -G "$SHARE/packages/*.deb" >/dev/null || [[ -n $pkgs_pending ]]; } && ! systemctl -q is-active sjb-packages; then
 		systemd-run --no-block --collect --quiet --unit=sjb-packages \
 			--description="SJB-OS bundled packages" /usr/local/sbin/sjb-packages || true
 	fi
