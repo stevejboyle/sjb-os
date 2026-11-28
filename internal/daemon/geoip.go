@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stevejboyle/sjb-os/internal/accounts"
 	"github.com/stevejboyle/sjb-os/internal/compiler"
+	"github.com/stevejboyle/sjb-os/internal/config"
 	"github.com/stevejboyle/sjb-os/internal/geoip"
 )
 
@@ -27,6 +29,13 @@ type geoState struct {
 	asn    *geoip.ASNDB
 	client *http.Client
 	check  GeoIPCheck // the last update check (both databases)
+	// op serialises updates and imports end to end (downloads included,
+	// never d.mu), so an older result can't overwrite a newer one.
+	op sync.Mutex
+	// save and saveASN persist a database (the store's Install; tests
+	// inject failures).
+	save    func(*geoip.DB) error
+	saveASN func(*geoip.ASNDB) error
 }
 
 // geoDBs is what GeoOf reads.
@@ -94,7 +103,8 @@ func (d *Daemon) SetGeoIP(store geoip.Store, client *http.Client) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.geo = &geoState{store: &store, db: db, asn: asn, client: client, check: check}
+	store.Tidy() // what an interrupted save left behind
+	d.geo = &geoState{store: &store, db: db, asn: asn, client: client, check: check, save: store.Install, saveASN: store.InstallASN}
 	d.publishGeoLocked()
 }
 
@@ -199,35 +209,71 @@ func (d *Daemon) GeoIPLookup(ip string) (map[string]string, error) {
 
 // installGeoLocked makes db the database in use and re-applies the running
 // ruleset with its ranges (one atomic transaction; no new revision).
-func (d *Daemon) installGeoLocked(db *geoip.DB) error {
-	if err := d.geo.store.Install(db); err != nil {
-		return fmt.Errorf("saving the country database: %w", err)
+func (d *Daemon) installGeoLocked(cand *geoip.DB) error {
+	// 1. Compile the running config against the candidate without making
+	// it the database in use.
+	cfg := d.running
+	if cfg == nil {
+		cfg = &config.Config{}
 	}
-	loaded, problems := d.geo.store.Current()
-	if loaded == nil {
-		return errors.Join(problems...)
-	}
-	d.geo.db = loaded
-	d.publishGeoLocked()
-	if d.running != nil && len(compiler.UsedCountries(d.running)) > 0 {
-		if err := d.reapplyRunningLocked(); err != nil {
-			return fmt.Errorf("applying the new country ranges: %w", err)
+	uses := len(compiler.UsedCountries(cfg)) > 0
+	var res *compiler.Result
+	if uses {
+		opts := d.compileOpts(cfg)
+		opts.Geo = cand
+		r, err := compiler.CompileWith(cfg, d.snapshot(), opts)
+		if err != nil {
+			return fmt.Errorf("compiling with the new country data: %w", err)
 		}
+		// 2. Apply it (nft -f is atomic: on failure nothing changed).
+		if err := d.nft.Apply(r.Script()); err != nil {
+			return fmt.Errorf("applying the new country ranges (the previous database stays in use): %w", err)
+		}
+		res = r
+	}
+	// 3. Persist it; the meta file is the commit point. If that fails, put
+	// the previous ranges back so enforcement matches what is on disk.
+	if err := d.geo.save(cand); err != nil {
+		if uses {
+			if rerr := d.reapplyRunningLocked(); rerr != nil {
+				d.recovery = fmt.Sprintf("a new country database was applied but couldn't be saved (%v), and restoring the previous ranges failed (%v): "+
+					"enforcement uses %s while the saved database is %s. Restart ngfwd to re-apply the saved database", err, rerr, cand.Meta().Month, d.activeGeoMonthLocked())
+				d.log.Error("country database activation failed and could not be undone", "err", err, "restore_err", rerr)
+				return fmt.Errorf("saving the country database: %w; restoring the previous ranges also failed: %v (see show status)", err, rerr)
+			}
+		}
+		return fmt.Errorf("saving the country database (the previous one stays in use): %w", err)
+	}
+	// 4. Publish it for status and the logs, and record what was applied.
+	d.geo.db = cand
+	d.publishGeoLocked()
+	if res != nil {
+		d.noteGeoLocked(res)
 	}
 	return nil
 }
 
+func (d *Daemon) activeGeoMonthLocked() string {
+	if d.geo == nil || d.geo.db == nil {
+		return "none"
+	}
+	return d.geo.db.Meta().Month
+}
+
+// newerThanLocked reports whether a downloaded month would replace the
+// database in use: it must be a later month. (An operator's import always
+// does.) Callers hold d.mu.
+func (d *Daemon) newerThanLocked(month string) bool {
+	return d.geo.db == nil || month > d.geo.db.Meta().Month
+}
+
 // installASNLocked makes db the AS database in use (logs only: nothing to
-// re-apply).
+// re-apply): saved first, published once saved.
 func (d *Daemon) installASNLocked(db *geoip.ASNDB) error {
-	if err := d.geo.store.InstallASN(db); err != nil {
-		return fmt.Errorf("saving the AS database: %w", err)
+	if err := d.geo.saveASN(db); err != nil {
+		return fmt.Errorf("saving the AS database (the previous one stays in use): %w", err)
 	}
-	loaded, err := d.geo.store.CurrentASN()
-	if err != nil {
-		return err
-	}
-	d.geo.asn = loaded
+	d.geo.asn = db
 	d.publishGeoLocked()
 	return nil
 }
@@ -249,6 +295,11 @@ func (d *Daemon) UpdateGeoIP(ctx context.Context) (GeoIPStatus, error) {
 		d.mu.Unlock()
 		return GeoIPStatus{}, fmt.Errorf("%w: geo-blocking isn't available here", ErrInvalid)
 	}
+	g := d.geo
+	d.mu.Unlock()
+	g.op.Lock()
+	defer g.op.Unlock()
+	d.mu.Lock()
 	have, haveASN := "", ""
 	if d.geo.db != nil {
 		have = d.geo.db.Meta().Month
@@ -270,6 +321,9 @@ func (d *Daemon) UpdateGeoIP(ctx context.Context) (GeoIPStatus, error) {
 		results = append(results, "country: "+err.Error())
 	case db == nil:
 		results = append(results, "country up to date ("+have+")")
+	case !d.newerThanLocked(db.Meta().Month):
+		// Something newer was installed while this one downloaded.
+		results = append(results, "country up to date ("+d.activeGeoMonthLocked()+")")
 	default:
 		if err := d.installGeoLocked(db); err != nil {
 			errs = append(errs, err)
@@ -285,6 +339,8 @@ func (d *Daemon) UpdateGeoIP(ctx context.Context) (GeoIPStatus, error) {
 		results = append(results, "AS: "+aerr.Error())
 	case adb == nil:
 		results = append(results, "AS up to date ("+haveASN+")")
+	case d.geo.asn != nil && adb.Meta().Month <= d.geo.asn.Meta().Month:
+		results = append(results, "AS up to date ("+d.geo.asn.Meta().Month+")")
 	default:
 		if err := d.installASNLocked(adb); err != nil {
 			errs = append(errs, err)
@@ -312,11 +368,12 @@ func (d *Daemon) ImportGeoIP(c accounts.Caller, data []byte) (GeoIPStatus, error
 	}
 	// It counts as this month's, so it stays in use until a newer month.
 	db.SetMeta(d.Now().UTC().Format("2006-01"), "imported", d.Now())
-	d.mu.Lock()
-	if d.geo == nil {
-		d.mu.Unlock()
+	g := d.geoOp()
+	if g == nil {
 		return GeoIPStatus{}, fmt.Errorf("%w: geo-blocking isn't available here", ErrInvalid)
 	}
+	defer g.op.Unlock()
+	d.mu.Lock()
 	err = d.installGeoLocked(db)
 	if err == nil {
 		d.recordGeoCheckLocked(true, "imported by "+c.Author())
@@ -335,11 +392,12 @@ func (d *Daemon) importASN(c accounts.Caller, data []byte) (GeoIPStatus, error) 
 		return GeoIPStatus{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	db.SetMeta(d.Now().UTC().Format("2006-01"), "imported", d.Now())
-	d.mu.Lock()
-	if d.geo == nil {
-		d.mu.Unlock()
+	g := d.geoOp()
+	if g == nil {
 		return GeoIPStatus{}, fmt.Errorf("%w: geo-blocking isn't available here", ErrInvalid)
 	}
+	defer g.op.Unlock()
+	d.mu.Lock()
 	err = d.installASNLocked(db)
 	if err == nil {
 		d.recordGeoCheckLocked(true, "AS database imported by "+c.Author())
@@ -447,4 +505,17 @@ func (d *Daemon) geoStateReasonLocked() string {
 		return "the database in use is a partial import"
 	}
 	return "the database doesn't resolve them"
+}
+
+// geoOp takes the geo operation lock (nil without geo support). Callers
+// unlock g.op.
+func (d *Daemon) geoOp() *geoState {
+	d.mu.Lock()
+	g := d.geo
+	d.mu.Unlock()
+	if g == nil {
+		return nil
+	}
+	g.op.Lock()
+	return g
 }

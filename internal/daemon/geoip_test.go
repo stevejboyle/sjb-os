@@ -172,7 +172,7 @@ func TestGeoStartupWithoutDatabaseFailsClosed(t *testing.T) {
 	}
 
 	// The database is damaged while ngfwd is down; nothing else exists.
-	os.WriteFile(filepath.Join(stor.Local, "countries-v4.txt.gz"), []byte("not gzip"), 0o644)
+	damageGeo(t, stor.Local, func(b []byte) []byte { return []byte("not gzip") })
 	d2, f2 := newAt(t, dir)
 	d2.SetGeoIP(stor, nil)
 	if err := d2.Start(); err != nil {
@@ -224,10 +224,7 @@ func TestGeoDamagedLocalFallsBackToShipped(t *testing.T) {
 		t.Fatalf("newer local copy: %v %v", db, probs)
 	}
 	// Flip a byte: the checksum catches it, and the shipped copy is used.
-	p := filepath.Join(stor.Local, "countries-v4.txt.gz")
-	b, _ := os.ReadFile(p)
-	b[len(b)/2] ^= 0xff
-	os.WriteFile(p, b, 0o644)
+	damageGeo(t, stor.Local, func(b []byte) []byte { b[len(b)/2] ^= 0xff; return b })
 	db, probs := stor.Current()
 	if db == nil || db.Meta().Month != "2026-10" || len(probs) != 1 || !strings.Contains(probs[0].Error(), "damaged") {
 		t.Fatalf("damaged local copy: %v %v", db, probs)
@@ -237,4 +234,20 @@ func TestGeoDamagedLocalFallsBackToShipped(t *testing.T) {
 	if g := d.GeoIP(); g.Meta.Month != "2026-10" || g.Meta.Origin != "shipped" {
 		t.Errorf("the daemon didn't fall back to the shipped copy: %+v", g.Meta)
 	}
+}
+
+// damageGeo rewrites the country data file a database directory's meta
+// names.
+func damageGeo(t *testing.T, dir string, f func([]byte) []byte) {
+	t.Helper()
+	m, err := geoip.ReadMeta(dir)
+	if err != nil || m.DataFile == "" {
+		t.Fatalf("meta: %+v %v", m, err)
+	}
+	p := filepath.Join(dir, m.DataFile)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(p, f(b), 0o644)
 }

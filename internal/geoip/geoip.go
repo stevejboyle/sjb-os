@@ -76,6 +76,13 @@ type Meta struct {
 	// DataSHA256 is the hash of the saved data file, checked on load so a
 	// damaged copy is never used (empty in copies saved before 0.9.17-r02).
 	DataSHA256 string `json:"data_sha256,omitempty"`
+	// DataFile names the data file this meta goes with (empty: the legacy
+	// name). Each save writes a new file and then the meta, so the meta is
+	// the commit point: a crash leaves the old database or the new one.
+	DataFile string `json:"data_file,omitempty"`
+	// NamesFile and NamesSHA256 are the AS database's second file.
+	NamesFile   string `json:"names_file,omitempty"`
+	NamesSHA256 string `json:"names_sha256,omitempty"`
 }
 
 // DB is a loaded database.
@@ -258,13 +265,72 @@ func (db *DB) Save(dir string) error {
 		return err
 	}
 	sum := sha256.Sum256(buf.Bytes())
-	db.meta.DataSHA256 = hex.EncodeToString(sum[:])
-	if err := writeAtomic(filepath.Join(dir, dataFile), buf.Bytes()); err != nil {
+	meta := db.meta
+	meta.DataSHA256 = hex.EncodeToString(sum[:])
+	meta.DataFile = versioned(dataFile, meta.DataSHA256)
+	if err := commitFiles(dir, metaFile, meta, map[string][]byte{meta.DataFile: buf.Bytes()}, map[string]string{dataFile: meta.DataFile}); err != nil {
 		return err
 	}
-	m, _ := json.MarshalIndent(db.meta, "", "  ")
-	return writeAtomic(filepath.Join(dir, metaFile), append(m, '\n'))
+	db.meta = meta
+	return nil
 }
+
+// versioned names a data file after its content: "countries-v4.txt.gz"
+// becomes "countries-v4-<sha12>.txt.gz".
+func versioned(name, sum string) string {
+	base, ext, _ := strings.Cut(name, ".")
+	return base + "-" + sum[:12] + "." + ext
+}
+
+// commitFiles saves a database: its data files under new names (synced),
+// then the meta naming them (the commit point), then copies under the
+// legacy names that versions before 0.9.17-r02 read after a rollback, and
+// finally removes data files no meta names any more.
+func commitFiles(dir, metaName string, meta any, files map[string][]byte, legacy map[string]string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, data := range files {
+		if err := writeAtomic(filepath.Join(dir, name), data); err != nil {
+			return err
+		}
+	}
+	m, _ := json.MarshalIndent(meta, "", "  ")
+	if err := writeAtomic(filepath.Join(dir, metaName), append(m, '\n')); err != nil {
+		return err
+	}
+	for old, cur := range legacy {
+		if err := writeAtomic(filepath.Join(dir, old), files[cur]); err != nil {
+			return fmt.Errorf("legacy copy %s: %w", old, err)
+		}
+	}
+	removeStale(dir)
+	return nil
+}
+
+// removeStale deletes versioned data files and temporary files that no
+// meta in dir names (left by an older save, or a crash before a commit).
+func removeStale(dir string) {
+	keep := map[string]bool{}
+	for _, mf := range []string{metaFile, asnMetaFile} {
+		var m Meta
+		if b, err := os.ReadFile(filepath.Join(dir, mf)); err == nil && json.Unmarshal(b, &m) == nil {
+			keep[m.DataFile], keep[m.NamesFile] = true, true
+		}
+	}
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		n := e.Name()
+		stale := strings.HasSuffix(n, ".new") ||
+			((strings.HasPrefix(n, "countries-v4-") || strings.HasPrefix(n, "asn-v4-") || strings.HasPrefix(n, "asn-names-")) && !keep[n])
+		if stale {
+			os.Remove(filepath.Join(dir, n))
+		}
+	}
+}
+
+// Tidy removes what an interrupted save left in the local directory.
+func (s Store) Tidy() { removeStale(s.Local) }
 
 // writeAtomic writes path through a temporary file, synced before the
 // rename, so a crash leaves the old file or the new one, never a torn one.
@@ -326,7 +392,11 @@ func Load(dir string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := checkData(filepath.Join(dir, dataFile), meta.DataSHA256)
+	name := meta.DataFile
+	if name == "" {
+		name = dataFile
+	}
+	data, err := checkData(filepath.Join(dir, name), meta.DataSHA256)
 	if err != nil {
 		return nil, fmt.Errorf("geoip %s: %w", dir, err)
 	}

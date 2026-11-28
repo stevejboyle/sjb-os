@@ -126,7 +126,8 @@ func TestSaveLoadAndStore(t *testing.T) {
 		t.Errorf("an older local month replaced the shipped one: %+v", m)
 	}
 	// A damaged file is an error, not an empty database.
-	os.WriteFile(filepath.Join(st.Shipped, dataFile), []byte("not gzip"), 0o644)
+	sm, _ := ReadMeta(st.Shipped)
+	os.WriteFile(filepath.Join(st.Shipped, sm.DataFile), []byte("not gzip"), 0o644)
 	if _, err := Load(st.Shipped); err == nil {
 		t.Error("damaged file loaded")
 	}

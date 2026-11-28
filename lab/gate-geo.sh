@@ -182,8 +182,10 @@ degrade_case() { # NAME CONFIG WANT_US WANT_CN (before) DEG_US DEG_CN (degraded)
 	us=$(get 198.51.100.10); cn=$(get 203.0.113.10)
 	check "$name with the database: US ${3}, CN ${4}" test "$(state "$us")" = "$3" -a "$(state "$cn")" = "$4"
 	kill "$NGFWD"; wait "$NGFWD" 2>/dev/null
-	cp "$WORK/geoip/countries-v4.txt.gz" "$WORK/good-db.gz"
-	printf 'damaged' >"$WORK/geoip/countries-v4.txt.gz"
+	# The data file the meta names (the meta is the commit point).
+	local data
+	data=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_file"])' "$WORK/geoip/meta.json")
+	printf 'damaged' >"$WORK/geoip/$data"
 	start_ngfwd
 	us=$(get 198.51.100.10); cn=$(get 203.0.113.10)
 	check "$name, database damaged at startup: US ${5}, CN ${6} (fail closed)" test "$(state "$us")" = "$5" -a "$(state "$cn")" = "$6"

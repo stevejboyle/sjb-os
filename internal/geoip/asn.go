@@ -221,14 +221,17 @@ func (db *ASNDB) Save(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(dir, asnFile), ranges); err != nil {
+	meta := db.meta
+	rs, ns := sha256.Sum256(ranges), sha256.Sum256(names)
+	meta.DataSHA256, meta.NamesSHA256 = hex.EncodeToString(rs[:]), hex.EncodeToString(ns[:])
+	meta.DataFile, meta.NamesFile = versioned(asnFile, meta.DataSHA256), versioned(asnNamesFile, meta.NamesSHA256)
+	if err := commitFiles(dir, asnMetaFile, meta,
+		map[string][]byte{meta.DataFile: ranges, meta.NamesFile: names},
+		map[string]string{asnFile: meta.DataFile, asnNamesFile: meta.NamesFile}); err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(dir, asnNamesFile), names); err != nil {
-		return err
-	}
-	m, _ := json.MarshalIndent(db.meta, "", "  ")
-	return writeAtomic(filepath.Join(dir, asnMetaFile), append(m, '\n'))
+	db.meta = meta
+	return nil
 }
 
 func gzLines(write func(*bufio.Writer)) ([]byte, error) {
@@ -280,8 +283,21 @@ func LoadASN(dir string) (*ASNDB, error) {
 	if err != nil {
 		return nil, err
 	}
+	rangesName, namesName := asnFile, asnNamesFile
+	if meta.DataFile != "" {
+		rangesName = meta.DataFile
+	}
+	if meta.NamesFile != "" {
+		namesName = meta.NamesFile
+	}
+	if _, err := checkData(filepath.Join(dir, rangesName), meta.DataSHA256); err != nil {
+		return nil, fmt.Errorf("asn %s: %w", dir, err)
+	}
+	if _, err := checkData(filepath.Join(dir, namesName), meta.NamesSHA256); err != nil {
+		return nil, fmt.Errorf("asn %s: %w", dir, err)
+	}
 	var rs []asnRange
-	err = readGzLines(filepath.Join(dir, asnFile), func(l string) error {
+	err = readGzLines(filepath.Join(dir, rangesName), func(l string) error {
 		fl := strings.Fields(l)
 		if len(fl) != 3 {
 			return fmt.Errorf("bad line %q", l)
@@ -299,7 +315,7 @@ func LoadASN(dir string) (*ASNDB, error) {
 		return nil, err
 	}
 	names := map[uint32]string{}
-	err = readGzLines(filepath.Join(dir, asnNamesFile), func(l string) error {
+	err = readGzLines(filepath.Join(dir, namesName), func(l string) error {
 		a, org, ok := strings.Cut(l, "\t")
 		n, err := strconv.ParseUint(a, 10, 32)
 		if !ok || err != nil {
