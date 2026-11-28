@@ -203,7 +203,7 @@ The design below is the target. Phase 1 simplified it on purpose:
   signature; the index names the newest bundle's URL, size and SHA-256.
   ngfwd checks it daily (`RunUpdateChecks`), downloads a newer bundle,
   checks its size, hash and signature, and stages it in
-  `/var/lib/sjb-os/incoming/auto.upgrade`. Installing is always an admin's
+  `/var/lib/sjb-os/incoming/` (from 0.9.17-r02, named by its SHA-256). Installing is always an admin's
   call and runs the same `fwctl upgrade apply` as an upload. The default
   server is GitHub Pages (a small repo holding the index), and the bundles
   stay on the GitHub releases. `sjbpkg index` writes and signs the index.

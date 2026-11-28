@@ -97,6 +97,28 @@ func TestUpgradePendingUntilPackages(t *testing.T) {
 	}
 }
 
+// The OS package step starts with ngfwd, so it can fail (or finish) while
+// Apply is still checking ngfwd's health: its newer phase must survive
+// Apply recording the activation.
+func TestPackageStepDuringActivation(t *testing.T) {
+	for _, want := range []string{PhaseRecoveryRequired, PhaseDone} {
+		priv, keys := key(t)
+		in, sys := installed(t)
+		in.RestorePackages = func(string) (string, error) { return "", nil }
+		sys.healthy = func() error {
+			pkg := &Installer{Root: in.Root} // another process: fwctl packages install
+			return pkg.SetJournalPhase(want, "dpkg failed")
+		}
+		b, _ := Read(bytes.NewReader(build(t, priv, "0.3.1", v031)), keys)
+		if err := in.Apply(b, false); err != nil {
+			t.Fatal(err)
+		}
+		if j := phase(t, in); j.Phase != want {
+			t.Errorf("package step said %s during activation; the journal says %s", want, j.Phase)
+		}
+	}
+}
+
 // Interrupted at each phase, then started again: Recover puts things in a
 // consistent state, and running it twice changes nothing more.
 func TestRecoverAtEachPhase(t *testing.T) {

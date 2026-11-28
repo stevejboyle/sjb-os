@@ -253,7 +253,7 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 	if in.RestorePackages == nil {
 		jr.Phase = PhaseDone // no package step here (tests, development)
 	}
-	if err := in.journal(jr); err != nil {
+	if err := in.markActivated(jr); err != nil {
 		return err
 	}
 	return in.finish(ev, "ok", nil)

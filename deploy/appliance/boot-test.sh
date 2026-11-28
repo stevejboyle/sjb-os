@@ -1276,6 +1276,9 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	ngfwd_restart() {
 		root_run systemctl restart ngfwd
 		for _ in $(seq 60); do [[ $(root_run systemctl is-active ngfwd) == active ]] && cli_run show status >/dev/null 2>&1 && break; sleep 2; done
+		# Web UI sessions live in ngfwd: log in again for the checks below.
+		login=$(curl -sk -c "$JAR" -H 'Content-Type: application/json' -d "{\"user\":\"$ADMIN\",\"password\":\"$PW\"}" "$UI/ui/api/login")
+		CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' <<<"$login" 2>/dev/null)
 	}
 	root_run 'd=/var/lib/sjb-os/geoip; f=$(python3 -c "import json;print(json.load(open(\"$d/meta.json\"))[\"data_file\"])"); printf damaged >"$d/$f"'
 	ngfwd_restart
@@ -1660,7 +1663,7 @@ EOF
 	[[ $out == *"committed revision"* && $su == *"update server: https://127.0.0.1:18443"* && $su == *"daily check:   on"* && $su == *"installed:     SJB-OS $ORIG"* ]] &&
 		pass "set system update-server; show system updates: the server, daily check on, SJB-OS $ORIG installed" || fail "update server: ${out: -200} / $su"
 	chk=$(cli_run request system upgrade check 2>&1)
-	[[ $chk == *"downloaded:    SJB-OS $V3"*"request system upgrade install"* && $(root_run 'ls /var/lib/sjb-os/incoming/') == *auto.upgrade* ]] &&
+	[[ $chk == *"downloaded:    SJB-OS $V3"*"request system upgrade install"* && $(root_run 'ls /var/lib/sjb-os/incoming/') == *.upgrade* ]] &&
 		pass "request system upgrade check: SJB-OS $V3 downloaded and verified, waiting to be installed" || fail "upgrade check: $chk"
 	ver=$(cli_run show version)
 	[[ $ver == *"update:    SJB-OS $V3 is downloaded"* && $(root_run cat /etc/ngfw-version) == "$ORIG" ]] &&
@@ -1722,7 +1725,7 @@ exit
 	st=$(upstatus)
 	su=$(cli_run show system updates)
 	[[ $out == *"installing SJB-OS $V3"* && $(root_run cat /etc/ngfw-version) == "$V3" && $st == *'"result": "ok"'* &&
-		$su != *"downloaded:"* && $(root_run 'ls /var/lib/sjb-os/incoming/') != *auto.upgrade* ]] &&
+		$su != *"downloaded:"* && $(root_run 'ls /var/lib/sjb-os/incoming/') != *.upgrade* ]] &&
 		pass "request system upgrade install: now SJB-OS $V3; the downloaded bundle is cleaned up" ||
 		fail "online install: ${out: -300} / $(root_run cat /etc/ngfw-version) / ${st: -300} / $su"
 	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) == *"RECOVERY REQUIRED"* ]] && break; sleep 3; done

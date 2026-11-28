@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -82,10 +83,36 @@ func (in *Installer) journal(j Journal) error {
 	return nil
 }
 
+// journalLock serialises read-modify-write updates of the journal between
+// processes: the OS package step (sjb-packages, started when ngfwd starts)
+// can run while Apply is still activating, and neither may overwrite the
+// other's newer phase. It is held only for the update, never across a
+// step, so it can't deadlock with the upgrade lock.
+func (in *Installer) journalLock() (func(), error) {
+	dir := in.p(StateDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "upgrade-journal.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+}
+
 // SetJournalPhase moves the current operation to phase (the OS package
 // step, run by fwctl packages install, calls it). It does nothing when
 // there is no unfinished upgrade to the installed version.
 func (in *Installer) SetJournalPhase(phase, reason string) error {
+	unlock, err := in.journalLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	j, err := in.ReadJournal()
 	if err != nil || j == nil || j.Op != "upgrade" || j.Finished() {
 		return err
@@ -95,6 +122,23 @@ func (in *Installer) SetJournalPhase(phase, reason string) error {
 	}
 	j.Phase, j.Reason = phase, reason
 	return in.journal(*j)
+}
+
+// markActivated records that ngfwd is healthy on the new files, unless the
+// OS package step already moved the journal on (it starts with ngfwd, so
+// it can finish or fail before Apply gets here): its phase is newer and is
+// kept.
+func (in *Installer) markActivated(jr Journal) error {
+	unlock, err := in.journalLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if cur, err := in.ReadJournal(); err == nil && cur != nil && cur.Op == jr.Op && cur.To == jr.To &&
+		(cur.Phase == PhasePackages || cur.Phase == PhaseDone || cur.Phase == PhaseRecoveryRequired) {
+		return nil
+	}
+	return in.journal(jr)
 }
 
 // State summarises the journal for status: "" (nothing unfinished),

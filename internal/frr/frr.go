@@ -51,7 +51,10 @@ func Compile(c *config.Config) *Result {
 	}
 	fmt.Fprintf(&b, "hostname %s\n", host)
 	b.WriteString("log syslog informational\n")
-	b.WriteString("service integrated-vtysh-config\n!\n")
+	b.WriteString("service integrated-vtysh-config\n")
+	// zebra turns IPv6 forwarding on by default; SJB-OS never forwards
+	// IPv6 (sysctl.d pins it off, and this keeps zebra from undoing that).
+	b.WriteString("no ipv6 forwarding\n!\n")
 
 	for _, pl := range c.PrefixLists {
 		for i, e := range pl.Entries {
