@@ -174,6 +174,10 @@ internal/geoip/     country and AS databases: DB-IP country lite CSV -> merged
                     (newer month wins, per database), monthly download (falls
                     back a month only on a 404), ISO codes; the compiler's
                     country sets and the logs' country/AS come from it
+internal/netfetch/  the one HTTP client for downloads: https only, every redirect
+                    checked, no credentials in URLs (update, DB-IP, IPS)
+internal/timesync/  system.ntp_servers -> a systemd-timesyncd drop-in; clock sync
+                    state (show system time; update checks need it)
 internal/ospkg/     OS package install/repack/restore for upgrades, reboot state
 internal/netdev/    VRF devices (vrf-<name>) and VLAN subinterfaces (parent.id):
                     created at commit, re-synced every 10 s; owns only those
@@ -270,6 +274,23 @@ records `+local-changes` in its source manifest.
   ImportGeoIP install a month (a country month re-applies the running
   revision; an AS month touches nothing in the kernel). The daily check
   runs whenever auto-update is on, since the logs use both databases.
+- Fail closed (0.9.17-r02): the compiler asks GeoSource.Resolve; a full
+  database resolves every code (unlisted = empty), a partial import (meta
+  Partial) only what it lists, no database nothing. An unresolved country
+  on an allow rule matches nothing (negated side: the rule matches
+  nothing); on deny/reset the side becomes any (addrExprs). Never compile
+  an unknown country to an empty set an allow negation or a deny relies
+  on. Result.GeoUnresolved: commitLocked refuses (except author "system",
+  the auto-rollback); startup/re-apply compile fail closed and
+  noteGeoLocked records d.geoUnresolved (status geo_degraded, metric).
+  Store.Current loads and validates each copy in full (DataSHA256) and
+  falls back to the other.
+- Activation order (installGeoLocked): compile and apply against the
+  candidate, then save, then publish (d.geo.db, GeoOf); a failed save
+  re-applies the previous ranges or sets d.recovery. Saves write data
+  under content names, then meta (the commit point), then legacy-named
+  copies for older versions. geoState.op serialises updates and imports
+  (downloads outside d.mu); a download installs only a later month.
 - Logs (0.9.16): traffic, threat and decryption entries embed logs.Geo,
   filled at read time by Journal.Geo (the daemon's GeoOf), which reads the
   databases through d.geoLookup (an atomic pointer) and never takes d.mu:
@@ -281,13 +302,34 @@ records `+local-changes` in its source manifest.
   v1/stable.json and its .sig, signed with the release key over a domain
   prefix (upgrade.SignIndex/VerifyIndex). A newer release is downloaded,
   checked (size, SHA-256, bundle signature) and staged as
-  /var/lib/sjb-os/incoming/auto.upgrade; never installed without an admin
-  (InstallUpdate runs `fwctl upgrade apply` through upgrade.StartFwctl).
-  Checks and downloads never hold d.mu; updatesState has its own lock. An
-  index older than one accepted is refused (replay). update_check and
-  update_server are in the `upgrades` area, which is now a config area.
-  Publishing a release adds a step: `sjbpkg index` into the
-  stevejboyle/sjb-os-updates Pages repo (ask Steve before pushing it).
+  /var/lib/sjb-os/incoming/<sha256>.upgrade (never overwritten); never
+  installed without an admin. Checks and downloads never hold d.mu;
+  updatesState has its own lock. update_check and update_server are in
+  the `upgrades` area, which is a config area.
+- 0.9.17-r02: readers use v2/stable.json (schema 2: sequence, expires;
+  upgrade.CheckFresh), with the watermark per server+key fingerprint in
+  update-trust.json (only a verified fresh index moves it; damaged =
+  explicit error, `fwctl upgrade reset-trust`). Checks need a synchronized
+  clock (UpdateSource.ClockSynced). `sjbpkg index` writes v1 (for r01) and
+  v2; `-refresh` re-signs within 90 days. Publishing a release: `sjbpkg
+  index` into the stevejboyle/sjb-os-updates Pages repo (ask Steve before
+  pushing it; never test indexes or bundles).
+- Operation coordination (internal/upgrade/oplock.go): an install or
+  rollback reserves itself (operation.json under the upgrade.lock flock;
+  installs name the artifact's sha256 and version); fwctl apply takes
+  -expect-sha256/-expect-version and ReadExpected checks hash, version and
+  signature on the same bytes; Apply/Rollback remove the reservation.
+  commitLocked, InstallUpdate, the web UI's Stage/Start/Rollback and
+  CheckUpdates refuse with upgrade.ErrBusy (409) while Busy();
+  RecoverReservation clears abandoned ones at start.
+- Recovery journal (internal/upgrade/journal.go): every phase of Apply and
+  Rollback is synced to upgrade-journal.json; ospkg.Install moves an
+  upgrade to packages/done/recovery-required. A failed upgrade restores
+  packages, then files, then activates (undoUpgrade). `fwctl upgrade
+  recover` (ngfwd.service ExecStartPre) finishes or undoes an interrupted
+  operation, never while the lock is held, never starting ngfwd itself.
+  Keep every recovery step idempotent. cleanupKernels keeps the rollback
+  target's kernel (Saved.Kernel).
 
 ## Known phase 1 limits
 

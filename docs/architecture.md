@@ -207,6 +207,29 @@ The design below is the target. Phase 1 simplified it on purpose:
   call and runs the same `fwctl upgrade apply` as an upload. The default
   server is GitHub Pages (a small repo holding the index), and the bundles
   stay on the GitHub releases. `sjbpkg index` writes and signs the index.
+- Stabilization (0.9.17-r02):
+  - Geo resolution: `GeoSource.Resolve` says whether a country is known
+    (a full database knows every country; a partial import only those it
+    lists). Rules naming an unresolved country compile fail closed (allow:
+    no match; deny/reset: the side is any); commits naming one are refused;
+    startup compiles fail closed and reports `geo_degraded`.
+  - Geo activation: compile and apply against the candidate, then save
+    (data under content names, the meta last as the commit point), then
+    publish to status and lookups; a geo operation lock serialises updates
+    and imports.
+  - Upgrade coordination: bundles staged as `<sha256>.upgrade`; a
+    reservation (`operation.json` under the `upgrade.lock` flock) names the
+    operation and artifact; fwctl installs only the reserved hash and
+    version; commits, installs, rollbacks, uploads and checks refuse while
+    one holds (`upgrade.ErrBusy`, 409).
+  - Index v2: sequence and expiry; a replay watermark per server and key
+    in `update-trust.json`; NTP (systemd-timesyncd) for the clock.
+  - `internal/netfetch`: one HTTPS-only client for every download.
+  - Recovery journal (`upgrade-journal.json`): phases of each install and
+    rollback; packages restored before files on failure; `fwctl upgrade
+    recover` before ngfwd starts.
+  - Log enrichment carries `geo_db`, `asn_db` and `geo_enriched` from the
+    snapshot that answered.
 
 ### As built on the appliance
 

@@ -234,6 +234,7 @@ show the same):
 | Command | What it does |
 | --- | --- |
 | `show status`, `show version` | Running revision, pending confirm; SJB-OS version and upgrade history |
+| `show system time` | The clock, whether NTP has synchronized it, and the servers (`set system ntp-servers`) |
 | `show system updates`, `request system upgrade check\|install` | Online updates: the update server, the last check, a downloaded release; check now, install it (see [Online updates](#online-updates)) |
 | `show running`, `show candidate`, `show diff` | The config as YAML, and what changed |
 | `show ruleset`, `show revisions`, `show revision N` | Compiled nftables ruleset; commit history; an old config |
@@ -1204,8 +1205,9 @@ admin@sjb-fw> show geoip lookup 8.8.8.8
 
 The IPS page in the web UI shows the same, with **Check for an update** and
 a lookup box. Prometheus has `sjbos_geoip_age_seconds`,
-`sjbos_geoip_last_update_success` and `sjbos_geoip_countries_in_use`, and
-`sjbos_asn_age_seconds` for the AS database.
+`sjbos_geoip_last_update_success`, `sjbos_geoip_countries_in_use` and
+`sjbos_geoip_policy_degraded` (countries enforced fail closed, 0 when
+healthy), and `sjbos_asn_age_seconds` for the AS database.
 
 **Without internet access**, download the month's
 `dbip-country-lite-YYYY-MM.csv.gz` and `dbip-asn-lite-YYYY-MM.csv.gz` from
@@ -1216,18 +1218,58 @@ two apart). An import may also be a partial list in the same format
 
 Good to know:
 
-- Countries match IPv4 only (SJB-OS has no IPv6 yet).
+- Countries match IPv4 only, like every rule term. SJB-OS never forwards
+  IPv6 (forwarding is pinned off), so an IPv6 path can't bypass a country
+  rule.
+- **Unknown and reserved addresses.** Private, reserved and unlisted
+  addresses (DB-IP's `ZZ`) are in no country. So `country:XX` never
+  matches them, and a negated list *does*: "everything except
+  `country:US`" includes 10.0.0.0/8 and any unlisted address. List your
+  own networks explicitly if a negated rule shouldn't cover them.
 - Geolocation is approximate: addresses move between countries, and cloud,
   VPN and CDN ranges are listed where they are registered or measured, not
   where a user sits. Treat country rules as noise reduction, not identity.
-- If a country has no addresses in the database, or there is no database
-  yet, a rule naming it matches nothing: an allow rule then lets nothing
-  in, and a deny rule blocks nothing. The commit warns, and `show geoip`
-  lists it with "NO ADDRESSES".
+- A country the full database lists with no addresses (a tiny
+  territory) is simply empty: a rule naming it matches no address, with a
+  commit warning.
 - A refreshed database applies to new connections; existing ones keep
   their verdict until they end.
 - Countries can only be used in security rules: NAT, decryption rules and
   IPS exceptions refuse them (and groups that hold them).
+
+**When the country data can't be resolved (fails closed).** From
+0.9.17-r02, a rule never silently depends on country data that isn't
+there. A country is *unresolved* when there is no usable database (the
+local copy and the shipped copy are both missing or damaged), or when the
+database in use is a partial import that doesn't list it. Then:
+
+| Rule | Country in a list | Country in a negated list |
+| --- | --- | --- |
+| allow | that entry matches no address (the list's other entries still match) | the rule matches nothing |
+| deny, reset | the whole side matches any address | the whole side matches any address |
+
+So an unresolved country never lets more through an allow rule, and never
+lets anything past a deny rule that would have stopped it; a deny rule may
+stop more than intended until the data is back. The rest of the policy,
+and the mgmt interface, work as usual.
+
+- **Commits** naming an unresolved country are refused, with the reason;
+  install a database first (`request geoip update`, or `fwctl geoip import`
+  as root). The automatic rollback of an unconfirmed commit still runs.
+- **At start**, ngfwd always applies the running revision, fail closed
+  where needed, and reports it: `show status` lists `geo_degraded`,
+  `show geoip` says **DEGRADED**, the web UI shows a banner, the system log
+  has a warning, and Prometheus `sjbos_geoip_policy_degraded` counts the
+  countries. A database that resolves them restores the rules at once.
+- **A damaged copy** is detected (each saved database carries a checksum)
+  and the other copy is used: the last known good.
+- **Database refreshes are transactional:** a new month is compiled and
+  applied with the running rules first, then saved, and only then used for
+  `show geoip` and the logs. If applying fails, nothing changes; if saving
+  fails, the previous ranges are put back (or `show status` says what needs
+  attention). A crash at any point leaves the old database or the new one,
+  and the next start applies whichever is saved. Updates and imports run
+  one at a time; an older month never replaces a newer one.
 
 ## TLS decryption
 
@@ -1493,12 +1535,19 @@ show log traffic where dst_org ~ cloudflare
   neither, so the columns stay blank for them.
 - The data is DB-IP's free country and ASN databases (CC BY 4.0), the same
   copies [geo-blocking](#geo-blocking-rules-by-country) uses: shipped with
-  SJB-OS and refreshed monthly (see above). ngfwd looks addresses up when
-  an entry is read or forwarded, with the databases in use then: an old
-  entry read after a monthly refresh shows the new month's answer.
+  SJB-OS and refreshed monthly (see above).
+- **When they were looked up.** ngfwd looks addresses up when an entry is
+  read or forwarded, not when the connection happened, with the databases
+  in use then: an old entry read after a monthly refresh shows the new
+  month's answer. Each entry says which data answered and when:
+  `geo_db` (`dbip-country-lite 2026-11`), `asn_db` and `geo_enriched`
+  (the lookup time, UTC). A database that isn't there is `none`, so "no
+  data" is never mistaken for "no country". Both addresses and the names
+  come from the same snapshot of the databases.
 - Forwarded logs carry them too: JSON gains `src_country`, `src_asn`,
-  `src_as_org`, `dst_country`, `dst_asn` and `dst_as_org` (left out when
-  unknown); CEF uses the keys below.
+  `src_as_org`, `dst_country`, `dst_asn`, `dst_as_org` (left out when
+  unknown), `geo_db`, `asn_db` and `geo_enriched`; CEF uses the keys below.
+  Existing fields are unchanged; the new ones are additions.
 
 Both come from the systemd journal on the appliance, which keeps them across
 reboots until it reaches its size limit (oldest first out).
@@ -1531,7 +1580,8 @@ failed, system entries by their level. In CEF, the rule is `cs1`, zones
 event class (threats), and the server name `dhost` (decryption). Countries
 and ASes use SJB-OS's own extension keys (CEF has none for them):
 `sjbSrcCountry`, `sjbSrcAsn`, `sjbSrcAsOrg`, `sjbDstCountry`, `sjbDstAsn`
-and `sjbDstAsOrg`.
+and `sjbDstAsOrg`, with `sjbGeoDb`, `sjbAsnDb` and `sjbGeoAt` naming the
+data that classified the entry (see below).
 
 In the web UI, **System → Log forwarding**: add, edit and delete servers
 (the changes go to the candidate; commit as usual), and see each server's
@@ -1912,11 +1962,30 @@ Install SJB-OS 0.9.18-r01 over 0.9.17-r01 now? ngfwd restarts (traffic keeps flo
   afterwards. It is refused while a commit waits for confirmation. `show
   version` and the web UI's header say when a release is waiting.
 - **What is checked:**
-  - The server publishes a small release index (`v1/stable.json`) signed
-    with the SJB-OS release key. The appliance checks that signature, and
-    refuses an index older than one it has already accepted.
-  - The bundle the index names is downloaded over HTTPS, and its size and
-    SHA-256 must match the index.
+  - The server publishes a small release index signed with the SJB-OS
+    release key. From 0.9.17-r02 appliances read `v2/stable.json`, which
+    carries a sequence number and an expiry (90 days after it was
+    published). The appliance checks the signature and refuses an expired
+    index, one published more than a day ahead of its clock, a lower
+    sequence number than one it has accepted, and a different index under
+    a sequence it has accepted. The same index again is fine. It remembers
+    the last accepted sequence per server and signing key, in its own file;
+    a failed check never moves it. (0.9.17-r01 reads `v1/stable.json`,
+    which the server keeps publishing.)
+  - Expiry limits how long an old index can be replayed. It can't make an
+    appliance find a newer release if something blocks its connection to
+    the server: watch `sjbos_update_check_age_seconds` and
+    `sjbos_update_last_check_success`.
+  - Freshness needs a correct clock: checks wait until NTP has synchronized
+    it (`show system time`; servers with `set system ntp-servers [ ... ]`,
+    Debian's pool by default) and say so instead of guessing.
+  - Every download is HTTPS, redirects included (a redirect to plain http,
+    or one carrying a user name or password, is refused), with the
+    server's certificate checked.
+  - The bundle the index names is downloaded to a file named by its
+    SHA-256, and its size and SHA-256 must match the index. A new download
+    never overwrites a bundle already downloaded, and needs room for itself
+    plus 64 MB, not counting anything it would later replace.
   - Then the bundle's own signature is verified, just as for an upload.
   - Only newer versions are downloaded, and only when there is room on the
     disk.
@@ -1929,13 +1998,92 @@ Install SJB-OS 0.9.18-r01 over 0.9.17-r01 now? ngfwd restarts (traffic keeps flo
   - `set system update-check off` stops the daily check.
     `request system upgrade check` still works.
   - `set system update-server https://HOST[/PATH]` uses another server, such
-    as your own mirror of `v1/stable.json`, `v1/stable.json.sig` and the
-    bundles. `delete system update-server` goes back to the default.
+    as your own mirror of `v2/stable.json`, `v2/stable.json.sig` and the
+    bundles. `delete system update-server` goes back to the default. A
+    server change starts a separate replay record; the old server's is kept.
+  - If the replay record is ever damaged, checks stop with a message
+    saying so; as root, `fwctl upgrade reset-trust` clears it.
 - **No internet access:** turn the check off and upload bundles by hand as
   before.
 - **Monitoring:** Prometheus has `sjbos_update_available` (1 when a release
   is downloaded and waiting), `sjbos_update_last_check_success` and
   `sjbos_update_check_age_seconds`. The status API has `GET /v1/updates`.
+
+### One operation at a time
+
+An install (online or uploaded) or a rollback reserves itself before it
+starts. For an install, the reservation names the exact bundle the admin
+chose, by SHA-256 and version, and the installer installs only that file,
+checking its hash, version and signature again on the bytes it installs.
+While one is reserved or running:
+
+- commits and `rollback N` are refused (an upgrade restarts ngfwd and may
+  restore the config); the automatic rollback of an unconfirmed commit
+  still runs;
+- other installs, rollbacks, uploads and update checks are refused;
+- the refusal says what is running, by whom and since when (HTTP 409 in
+  the API).
+
+Installs and rollbacks are refused while a commit waits for confirmation.
+A reservation nothing acts on (ngfwd restarted before the install began)
+is cleared when ngfwd starts; one older than 15 minutes with nothing
+running stops counting; root can clear one with `fwctl upgrade release`.
+
+### Interrupted upgrades and recovery
+
+Every install and rollback records its progress in a journal, synced at
+each step: backup made and checked, files installed, ngfwd healthy, OS
+packages, done (and for a rollback: packages restored, files restored,
+done). Before ngfwd starts, `fwctl upgrade recover` reads it:
+
+- an upgrade cut short before ngfwd came back gets the previous version's
+  files back from the backup;
+- a rollback cut short is finished (packages, files, config);
+- an upgrade whose files are in but whose OS packages didn't finish
+  resumes them (they retry at every ngfwd start).
+
+Each step can safely run again. `show version` and the web UI say when the
+last operation was interrupted and recovered.
+
+An upgrade counts as complete only once its OS packages are installed:
+until then `show version` says the packages are still installing. If they
+fail, it says **RECOVERY REQUIRED** with dpkg's error. Then:
+
+1. Look at the error (`show version`, `fwctl packages status` as root).
+   They retry when ngfwd next starts (`systemctl restart ngfwd` as root).
+2. If they keep failing, `fwctl upgrade rollback` returns to the previous
+   version: its packages first, then its files and config.
+3. If a rollback itself stops with RECOVERY REQUIRED, run it again once
+   the cause is fixed (it picks up where it stopped). If dpkg's database is
+   damaged, `dpkg --configure -a` as root, then the rollback. If the
+   software is mixed beyond that, redeploy the OVA and restore a backup.
+
+A failed upgrade is undone in dependency order: OS packages first, while
+the new files are still in place, then the files, then ngfwd is started
+and checked.
+
+**What can't be undone.** Debian package operations aren't transactional.
+A package rollback reinstalls the saved earlier versions and removes what
+the upgrade added, but a maintainer script that ran can't be unrun, and a
+failure part way through can leave some packages restored and some not:
+status says so, never "complete". A restored kernel or library takes
+effect only after a reboot (`show version` says "reboot required").
+Kernel cleanup never removes the kernel the rollback target ran.
+
+### Upgrading from 0.9.17-r01
+
+- 0.9.17-r01 reads the v1 index and stays on it until upgraded; from
+  0.9.17-r02 the appliance reads v2. Install 0.9.17-r02 by upload or online
+  (r01's online update finds it through v1).
+- systemd-timesyncd installs in the background with the bundle's
+  packages; until it has synchronized the clock, online update checks say
+  "clock not synchronized".
+- A bundle 0.9.17-r01 downloaded (`incoming/auto.upgrade`) is kept and
+  still installable; new downloads are named by their hash.
+- Country databases saved by r02 keep the legacy file names too, so a
+  rollback to r01 still reads them.
+- New on rollback to r01: the protections above go away with r02's code
+  (r01 has none of them).
 
 ### Debian security updates and the kernel
 

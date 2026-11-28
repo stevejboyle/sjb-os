@@ -18,9 +18,19 @@ go run ./cmd/sjbpkg index -bundle build/appliance/sjb-os-<version>.upgrade \
   -key ~/.config/sjb-os/upgrade-signing.key -o ../sjb-os-updates
 ```
 
-Then commit and push `v1/stable.json` and `v1/stable.json.sig` in
-`../sjb-os-updates`. Appliances on 0.9.17 or later find the release within a
-day.
+It writes `v1/` (schema 1, for 0.9.17-r01) and `v2/` (schema 2: the next
+sequence number, expiring in 90 days). Commit and push both in
+`../sjb-os-updates`; appliances find the release within a day.
+
+**Before an index expires** (every 90 days, release or not), re-sign it,
+then commit and push:
+
+```bash
+go run ./cmd/sjbpkg index -refresh -key ~/.config/sjb-os/upgrade-signing.key -o ../sjb-os-updates
+```
+
+Never publish a test index or a test bundle to this repo: the boot test
+serves its own, inside the appliance.
 
 ---
 

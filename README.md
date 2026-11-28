@@ -217,6 +217,14 @@ on Steve's own ESXi lab):
   (`updates.os.sjbconsulting.ai` by default, configurable) daily, downloads
   and verifies a newer signed release, and waits for an admin to install
   it from the CLI or web UI.
+- Stabilization (0.9.17-r02), from an independent architecture and
+  security review: country rules fail closed when the data can't be
+  resolved; database refreshes apply, then save, then publish; installs
+  consume exactly the bundle an admin authorised, and commits wait for
+  upgrades; signed release indexes expire and carry sequence numbers (with
+  NTP for the clock); downloads are HTTPS end to end; a recovery journal
+  finishes or undoes interrupted upgrades; log entries name the data that
+  classified them.
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).
