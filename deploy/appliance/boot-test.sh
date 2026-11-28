@@ -1707,7 +1707,7 @@ EOF
 	[[ $again == *"downloaded:    SJB-OS $V3"* && $again != *FAILED* ]] && pass "sequence 2 served again: accepted (the refused ones moved nothing)" || fail "sequence 2 again: ${again: -300}"
 	# A bundled OS package that fails to install (its postinst exits 1)
 	# rides along with the install: the upgrade must end recovery-required.
-	root_run 'set -e; d=/root/badpkg; rm -rf $d; mkdir -p $d/DEBIAN
+	root_run 'set -e; d=/root/badpkg; rm -rf $d; mkdir -p $d/DEBIAN /usr/share/sjb-os/packages
 		printf "Package: sjb-boottest-fail\nVersion: 1.0\nArchitecture: all\nMaintainer: boot test <none@invalid>\nDescription: boot test package whose postinst fails\n" >$d/DEBIAN/control
 		printf "#!/bin/sh\necho boot test: failing on purpose >&2\nexit 1\n" >$d/DEBIAN/postinst; chmod 755 $d/DEBIAN/postinst
 		dpkg-deb --build $d /usr/share/sjb-os/packages/sjb-boottest-fail_1.0_all.deb >/dev/null'
@@ -1718,7 +1718,7 @@ EOF
 	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system upgrade install
 yes
 exit
-' 2>&1)
+' 2>&1); inrc=$?
 	sleep 5
 	wait_upgrade
 	for _ in $(seq 30); do [[ $(root_run systemctl is-active ngfwd) == active ]] && break; sleep 2; done
@@ -1727,7 +1727,8 @@ exit
 	[[ $out == *"installing SJB-OS $V3"* && $(root_run cat /etc/ngfw-version) == "$V3" && $st == *'"result": "ok"'* &&
 		$su != *"downloaded:"* && $(root_run 'ls /var/lib/sjb-os/incoming/') != *.upgrade* ]] &&
 		pass "request system upgrade install: now SJB-OS $V3; the downloaded bundle is cleaned up" ||
-		fail "online install: ${out: -300} / $(root_run cat /etc/ngfw-version) / ${st: -300} / $su"
+		{ fail "online install (ssh rc $inrc): ${out: -300} / $(root_run cat /etc/ngfw-version) / $(grep -A3 '"history"' <<<"$st" | head -4) $(grep '"result"' <<<"$st" | tail -2) / $su"
+		  root_run 'ls -la /var/lib/sjb-os/incoming/; journalctl -u ngfwd -u sshd -u "sjb-upgrade*" --since "-10min" --no-pager | tail -40'; }
 	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) == *"RECOVERY REQUIRED"* ]] && break; sleep 3; done
 	ver=$(cli_run show version)
 	[[ $ver == *"RECOVERY REQUIRED"*"OS packages didn't install"* ]] &&
