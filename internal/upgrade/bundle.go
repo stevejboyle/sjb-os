@@ -48,11 +48,14 @@ type Manifest struct {
 	Files          []File `json:"files"`
 }
 
-// Bundle is a verified bundle held in memory.
+// Bundle is a verified bundle (Open, Read). Its files stay in the bundle
+// file until Extract unpacks them.
 type Bundle struct {
 	Manifest Manifest
-	Contents map[string][]byte // path -> data
-	KeyName  string            // which trusted key signed it
+	KeyName  string // which trusted key signed it
+	SHA256   string // of the whole bundle file, as verified
+	Unpacked int64  // the files' total size
+	src      source
 }
 
 // ErrInvalid marks a bundle that fails verification.
@@ -246,116 +249,4 @@ func writeMember(tw *tar.Writer, name string, mode int64, data []byte) error {
 	}
 	_, err := tw.Write(data)
 	return err
-}
-
-// ReadFile verifies the bundle at path against keys.
-func ReadFile(p string, keys []PublicKey) (*Bundle, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return Read(f, keys)
-}
-
-// Read verifies a bundle: the signature against keys, then the manifest and
-// every file's hash. It does not check versions; see CheckVersion.
-func Read(r io.Reader, keys []PublicKey) (*Bundle, error) {
-	members, err := readTar(io.LimitReader(r, MaxBundleSize+1), MaxBundleSize)
-	return verifyMembers(members, err, keys)
-}
-
-// readBytes is Read for a bundle already in memory.
-func readBytes(data []byte, keys []PublicKey) (*Bundle, error) {
-	members, err := readTar(bytes.NewReader(data), MaxBundleSize)
-	return verifyMembers(members, err, keys)
-}
-
-func verifyMembers(members map[string][]byte, err error, keys []PublicKey) (*Bundle, error) {
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	inner, sig := members["bundle.tar.gz"], members["bundle.sig"]
-	if inner == nil || sig == nil || len(members) != 2 {
-		return nil, fmt.Errorf("%w: expected bundle.tar.gz and bundle.sig", ErrInvalid)
-	}
-	var signer string
-	for _, k := range keys {
-		if ed25519.Verify(k.Key, inner, sig) {
-			signer = k.Name
-			break
-		}
-	}
-	if signer == "" {
-		return nil, fmt.Errorf("%w: signature does not match any trusted key", ErrInvalid)
-	}
-	gz, err := gzip.NewReader(bytes.NewReader(inner))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	files, err := readTar(gz, MaxBundleSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	b := &Bundle{Contents: map[string][]byte{}, KeyName: signer}
-	if err := json.Unmarshal(files["manifest.json"], &b.Manifest); err != nil {
-		return nil, fmt.Errorf("%w: manifest: %v", ErrInvalid, err)
-	}
-	if _, err := ParseVersion(b.Manifest.Version); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	if len(b.Manifest.Files) == 0 {
-		return nil, fmt.Errorf("%w: no files", ErrInvalid)
-	}
-	for _, mf := range b.Manifest.Files {
-		if !Allowed(mf.Path) {
-			return nil, fmt.Errorf("%w: %s: a bundle may not write there", ErrInvalid, mf.Path)
-		}
-		data, ok := files["files/"+mf.Path]
-		if !ok {
-			return nil, fmt.Errorf("%w: %s missing", ErrInvalid, mf.Path)
-		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != mf.SHA256 {
-			return nil, fmt.Errorf("%w: %s: checksum mismatch", ErrInvalid, mf.Path)
-		}
-		if _, dup := b.Contents[mf.Path]; dup {
-			return nil, fmt.Errorf("%w: %s listed twice", ErrInvalid, mf.Path)
-		}
-		b.Contents[mf.Path] = data
-	}
-	if len(files) != len(b.Manifest.Files)+1 {
-		return nil, fmt.Errorf("%w: files not listed in the manifest", ErrInvalid)
-	}
-	return b, nil
-}
-
-func readTar(r io.Reader, limit int64) (map[string][]byte, error) {
-	tr := tar.NewReader(r)
-	out := map[string][]byte{}
-	var total int64
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			return out, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if h.Typeflag != tar.TypeReg {
-			return nil, fmt.Errorf("%s: not a regular file", h.Name)
-		}
-		total += h.Size
-		if total > limit {
-			return nil, fmt.Errorf("bundle too large")
-		}
-		data, err := io.ReadAll(tr)
-		if err != nil {
-			return nil, err
-		}
-		if _, dup := out[h.Name]; dup {
-			return nil, fmt.Errorf("%s appears twice", h.Name)
-		}
-		out[h.Name] = data
-	}
 }

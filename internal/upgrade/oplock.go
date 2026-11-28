@@ -1,8 +1,6 @@
 package upgrade
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,25 +196,21 @@ func (in *Installer) RecoverReservation(running func() bool) *Operation {
 	return o
 }
 
-// ReadExpected reads a bundle file once, checks it is the artifact an
-// admin authorised (its SHA-256, and the version it carries), and verifies
-// its signature from those same bytes: what is checked is what installs.
+// ReadExpected verifies a bundle file and checks it is the artifact an
+// admin authorised (its SHA-256, and the version it carries). The hash and
+// the signature are checked from one mapping of the file (verify), and
+// Extract installs only those bytes: what is checked is what installs.
 func (in *Installer) ReadExpected(path, wantSHA, wantVersion string) (*Bundle, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); wantSHA != "" && got != wantSHA {
-		return nil, fmt.Errorf("%w: %s is not the authorised bundle (SHA-256 %s, want %s)", ErrInvalid, path, got[:16], wantSHA[:min(16, len(wantSHA))])
-	}
 	keys, err := in.Keys()
 	if err != nil {
 		return nil, err
 	}
-	b, err := readBytes(data, keys)
+	b, err := Open(path, keys)
 	if err != nil {
 		return nil, err
+	}
+	if wantSHA != "" && b.SHA256 != wantSHA {
+		return nil, fmt.Errorf("%w: %s is not the authorised bundle (SHA-256 %s, want %s)", ErrInvalid, path, b.SHA256[:16], wantSHA[:min(16, len(wantSHA))])
 	}
 	if wantVersion != "" && b.Manifest.Version != wantVersion {
 		return nil, fmt.Errorf("%w: %s is SJB-OS %s, the authorised install was %s", ErrInvalid, path, b.Manifest.Version, wantVersion)

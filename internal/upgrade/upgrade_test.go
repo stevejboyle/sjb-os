@@ -59,11 +59,15 @@ func TestReadValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Manifest.Version != "0.3.1" || len(b.Contents) != 4 || b.KeyName != "test" {
-		t.Fatalf("unexpected bundle: %+v", b.Manifest)
+	if b.Manifest.Version != "0.3.1" || len(b.Manifest.Files) != 4 || b.KeyName != "test" || b.Unpacked != int64(len("ngfwd 0.3.1fwctl 0.3.1new file0.3.1\n")) {
+		t.Fatalf("unexpected bundle: %+v (unpacked %d)", b.Manifest, b.Unpacked)
 	}
-	if string(b.Contents["usr/local/sbin/ngfwd"]) != "ngfwd 0.3.1" {
-		t.Fatal("wrong contents")
+	dir := filepath.Join(t.TempDir(), "x")
+	if err := b.Extract(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "usr/local/sbin/ngfwd")); string(got) != "ngfwd 0.3.1" {
+		t.Fatalf("wrong contents %q", got)
 	}
 }
 
@@ -74,7 +78,7 @@ func TestReadRejects(t *testing.T) {
 
 	// Rebuild the outer tar with a modified member.
 	rewrap := func(edit func(map[string][]byte)) []byte {
-		m, err := readTar(bytes.NewReader(good), MaxBundleSize)
+		m, err := tarMembers(good)
 		if err != nil {
 			t.Fatal(err)
 		}

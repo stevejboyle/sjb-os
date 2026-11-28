@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -113,6 +114,10 @@ type Installer struct {
 	// runs it first, so a failure changes nothing else; a failed upgrade
 	// runs it after putting the files back. It returns a summary to show.
 	RestorePackages func(bdir string) (string, error)
+	// FreeSpace, if set, replaces statfs for the disk check (tests).
+	FreeSpace func(dir string) (uint64, error)
+	// FreeMemory, if set, replaces /proc/meminfo for CheckMemory (tests).
+	FreeMemory func() (free uint64, ok bool, err error)
 }
 
 func (in *Installer) p(rel string) string { return filepath.Join(in.Root, filepath.FromSlash(rel)) }
@@ -179,6 +184,17 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 	if err := CheckVersion(b.Manifest, cur, allowSame); err != nil {
 		return err
 	}
+	// Unpack and check every file before anything changes: the install
+	// copies from here, so it never holds the bundle in memory.
+	in.removeStaging()
+	if err := in.checkDisk(b); err != nil {
+		return err
+	}
+	staged := in.stagingDir(b)
+	if err := b.Extract(staged); err != nil {
+		return fmt.Errorf("unpacking %s: %w", b.Manifest.Version, err)
+	}
+	defer in.removeStaging()
 	ev, err := in.begin("upgrade", cur, b.Manifest.Version)
 	if err != nil {
 		return err
@@ -194,13 +210,15 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 	}
 	bk := backup{Version: cur}
 	for _, f := range b.Manifest.Files {
-		data, rerr := os.ReadFile(in.p(f.Path))
+		info, rerr := os.Stat(in.p(f.Path))
+		if rerr == nil {
+			rerr = copyAtomic(filepath.Join(bdir, "files", filepath.FromSlash(f.Path)), in.p(f.Path), info.Mode().Perm())
+			if rerr != nil {
+				return in.finish(ev, "failed", fmt.Errorf("backing up %s: %w", f.Path, rerr))
+			}
+		}
 		switch {
 		case rerr == nil:
-			info, _ := os.Stat(in.p(f.Path))
-			if werr := writeAtomic(filepath.Join(bdir, "files", filepath.FromSlash(f.Path)), data, info.Mode().Perm()); werr != nil {
-				return in.finish(ev, "failed", fmt.Errorf("backing up %s: %w", f.Path, werr))
-			}
 			bk.Files = append(bk.Files, backupEntry{Path: f.Path, Existed: true})
 		case errors.Is(rerr, os.ErrNotExist):
 			bk.Files = append(bk.Files, backupEntry{Path: f.Path})
@@ -232,7 +250,7 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 
 	changed := make([]string, 0, len(b.Manifest.Files))
 	for _, f := range b.Manifest.Files {
-		if err := writeAtomic(in.p(f.Path), b.Contents[f.Path], os.FileMode(f.Mode).Perm()); err != nil {
+		if err := copyAtomic(in.p(f.Path), filepath.Join(staged, filepath.FromSlash(f.Path)), os.FileMode(f.Mode).Perm()); err != nil {
 			return in.restoreAfter(ev, bdir, fmt.Errorf("installing %s: %w", f.Path, err))
 		}
 		changed = append(changed, f.Path)
@@ -540,15 +558,11 @@ func (in *Installer) restore(bdir string) ([]string, error) {
 			continue
 		}
 		src := filepath.Join(bdir, "files", filepath.FromSlash(f.Path))
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return nil, err
-		}
 		info, err := os.Stat(src)
 		if err != nil {
 			return nil, err
 		}
-		if err := writeAtomic(in.p(f.Path), data, info.Mode().Perm()); err != nil {
+		if err := copyAtomic(in.p(f.Path), src, info.Mode().Perm()); err != nil {
 			return nil, err
 		}
 		changed = append(changed, f.Path)
@@ -635,6 +649,11 @@ func writeJSON(path string, v any) error {
 // writeAtomic replaces path so readers see either the old or the new file,
 // never a partial one (a running binary keeps its old inode).
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	return writeAtomicFrom(path, bytes.NewReader(data), mode)
+}
+
+// writeAtomicFrom is writeAtomic for data read from r.
+func writeAtomicFrom(path string, r io.Reader, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -643,7 +662,7 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
+	if _, err := io.Copy(tmp, r); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -667,4 +686,68 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		d.Close()
 	}
 	return nil
+}
+
+// copyAtomic copies src to path the way writeAtomic writes data: a synced
+// temporary file renamed into place, streamed so a large file is never held
+// in memory.
+func copyAtomic(path, src string, mode os.FileMode) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return writeAtomicFrom(path, f, mode)
+}
+
+// stagingRoot holds an install's unpacked files (removed when it ends).
+func (in *Installer) stagingRoot() string { return in.p(filepath.Join(StateDir, "staging")) }
+
+func (in *Installer) stagingDir(b *Bundle) string {
+	name := b.SHA256
+	if name == "" {
+		name = "bundle"
+	}
+	return filepath.Join(in.stagingRoot(), name)
+}
+
+// removeStaging removes unpacked files an install left (it holds the
+// upgrade lock, so no other install is using them).
+func (in *Installer) removeStaging() { os.RemoveAll(in.stagingRoot()) }
+
+// diskMargin is left free beyond what an install needs.
+const diskMargin = 64 << 20
+
+// checkDisk refuses an install the disk can't hold: the unpacked files,
+// the backup of the files they replace, and the installed files' growth.
+func (in *Installer) checkDisk(b *Bundle) error {
+	var replaced int64
+	for _, f := range b.Manifest.Files {
+		if info, err := os.Stat(in.p(f.Path)); err == nil {
+			replaced += info.Size()
+		}
+	}
+	need := b.Unpacked + replaced + max(0, b.Unpacked-replaced) + diskMargin
+	free, err := in.freeSpace(in.p(StateDir))
+	if err != nil {
+		return fmt.Errorf("checking free disk space: %w", err)
+	}
+	if uint64(need) > free {
+		return fmt.Errorf("not enough disk space to install %s: %d MiB free, %d MiB needed; nothing changed", b.Manifest.Version, free>>20, need>>20)
+	}
+	return nil
+}
+
+func (in *Installer) freeSpace(dir string) (uint64, error) {
+	if in.FreeSpace != nil {
+		return in.FreeSpace(dir)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize), nil
 }

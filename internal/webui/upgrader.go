@@ -1,9 +1,6 @@
 package webui
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -71,7 +68,7 @@ func (u *SystemdUpgrader) Stage(r io.Reader) (*upgrade.Manifest, error) {
 		os.Remove(path)
 		return nil, err
 	}
-	b, err := upgrade.ReadFile(path, keys)
+	b, err := upgrade.Open(path, keys)
 	if err != nil {
 		os.Remove(path)
 		return nil, err
@@ -91,20 +88,21 @@ func (u *SystemdUpgrader) Stage(r io.Reader) (*upgrade.Manifest, error) {
 // exact file (SHA-256 and version) and has fwctl install only it.
 func (u *SystemdUpgrader) Start(by string) error {
 	path := u.staged()
-	data, err := os.ReadFile(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("no bundle uploaded")
 	}
-	sum := sha256.Sum256(data)
 	keys, err := u.Installer.Keys()
 	if err != nil {
 		return err
 	}
-	b, err := upgrade.Read(bytes.NewReader(data), keys)
+	b, err := upgrade.Open(path, keys)
 	if err != nil {
 		return err
 	}
-	op := upgrade.Operation{Op: "upload-install", By: by, SHA256: hex.EncodeToString(sum[:]), Version: b.Manifest.Version, Path: path}
+	if err := u.Installer.CheckMemory(); err != nil {
+		return err
+	}
+	op := upgrade.Operation{Op: "upload-install", By: by, SHA256: b.SHA256, Version: b.Manifest.Version, Path: path}
 	if err := u.Installer.Reserve(op); err != nil {
 		return err
 	}

@@ -105,6 +105,7 @@ func upgradeCmd(args []string) error {
 		reinstall := fl.Bool("reinstall", false, "apply even if this version is already installed")
 		wantSHA := fl.String("expect-sha256", "", "install only if the file has this SHA-256 (set by ngfwd for the bundle an admin authorised)")
 		wantVersion := fl.String("expect-version", "", "install only if the bundle is this version")
+		forceMemory := fl.Bool("force-memory", false, "install even when free memory is below the safe minimum (root at the console, after stopping what uses memory)")
 		fl.Parse(args[1:])
 		if fl.NArg() != 1 {
 			return fmt.Errorf("usage: upgrade apply [-reinstall] [-expect-sha256 S -expect-version V] FILE")
@@ -113,6 +114,11 @@ func upgradeCmd(args []string) error {
 		// started by hand must not cut in on someone else's reservation.
 		if r := in.Reserved(); r != nil && (*wantSHA == "" || r.SHA256 != *wantSHA) {
 			return fmt.Errorf("%w: %s is reserved; wait for it, or clear it with `fwctl upgrade release` if nothing is running", upgrade.ErrBusy, r)
+		}
+		if !*forceMemory {
+			if err := in.CheckMemory(); err != nil {
+				return err
+			}
 		}
 		b, err := in.ReadExpected(fl.Arg(0), *wantSHA, *wantVersion)
 		if err != nil {
@@ -194,7 +200,7 @@ func readBundle(in *upgrade.Installer, path string) (*upgrade.Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	return upgrade.ReadFile(path, keys)
+	return upgrade.Open(path, keys)
 }
 
 // appliance is the real System: systemd and ngfwd's management socket.

@@ -414,7 +414,7 @@ func (d *Daemon) downloadUpdate(ctx context.Context, u *updatesState, client *ht
 	case hex.EncodeToString(h.Sum(nil)) != rel.SHA256:
 		return fail(fmt.Errorf("download %s: SHA-256 doesn't match the release index", rel.Version))
 	}
-	b, err := upgrade.ReadFile(part, keys)
+	b, err := upgrade.Open(part, keys)
 	if err != nil {
 		return fail(fmt.Errorf("download %s: %w", rel.Version, err))
 	}
@@ -486,6 +486,10 @@ func (d *Daemon) InstallUpdate(c accounts.Caller) (UpdatesStatus, error) {
 	}
 	if !newer(staged.Version, cur) {
 		return d.Updates(), fmt.Errorf("%w: SJB-OS %s is already installed", ErrInvalid, cur)
+	}
+	// An install on a box short of memory can freeze it: refuse first.
+	if err := u.src.Installer.CheckMemory(); err != nil {
+		return d.Updates(), err
 	}
 	path := u.pathOf(staged)
 	op := upgrade.Operation{Op: "install", By: c.Author(), SHA256: staged.SHA256, Version: staged.Version, Path: path}

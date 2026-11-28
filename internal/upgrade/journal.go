@@ -170,6 +170,9 @@ func (in *Installer) Recover() (string, error) {
 		return "", nil
 	}
 	defer unlock()
+	// Unpacked files from an install that never finished: no install runs
+	// while we hold the lock, and none resumes from them.
+	in.removeStaging()
 	j, err := in.ReadJournal()
 	if err != nil {
 		return "", fmt.Errorf("the upgrade journal is unreadable (%v): check show version, then fwctl upgrade rollback if the software is mixed", err)

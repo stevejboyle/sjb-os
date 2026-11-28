@@ -141,7 +141,7 @@ func verify(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := upgrade.ReadFile(fl.Arg(0), keys)
+	b, err := upgrade.Open(fl.Arg(0), keys)
 	if errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

@@ -641,7 +641,7 @@ func HTTPStatus(err error) int {
 	switch {
 	case errors.Is(err, accounts.ErrForbidden):
 		return http.StatusForbidden
-	case errors.Is(err, upgrade.ErrBusy):
+	case errors.Is(err, upgrade.ErrBusy), errors.Is(err, upgrade.ErrLowMemory):
 		return http.StatusConflict
 	case errors.Is(err, accounts.ErrNotFound):
 		return http.StatusNotFound

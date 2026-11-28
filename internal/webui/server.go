@@ -969,7 +969,7 @@ func (s *server) upgradeStart(w http.ResponseWriter, r *http.Request, ss *sessio
 	}
 	if err := s.o.Upgrader.Start(s.author(ss)); err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, upgrade.ErrBusy) {
+		if errors.Is(err, upgrade.ErrBusy) || errors.Is(err, upgrade.ErrLowMemory) {
 			code = http.StatusConflict
 		}
 		fail(w, code, err.Error())

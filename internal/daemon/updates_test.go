@@ -450,6 +450,16 @@ func TestInstallRefusals(t *testing.T) {
 	u.checking = false
 	u.mu.Unlock()
 
+	// Too little free memory: refused before anything is reserved.
+	u.src.Installer.FreeMemory = func() (uint64, bool, error) { return 100 << 20, true, nil }
+	if _, err := d.InstallUpdate(accounts.Root); !errors.Is(err, upgrade.ErrLowMemory) || HTTPStatus(err) != http.StatusConflict {
+		t.Errorf("install with 100 MiB free: %v", err)
+	}
+	if (&upgrade.Installer{Root: fx.root}).Reserved() != nil {
+		t.Error("a refused install left a reservation")
+	}
+	u.src.Installer.FreeMemory = nil
+
 	// The staged file changed after it was verified: refused, and the
 	// reservation is released.
 	p := u.pathOf(s)
