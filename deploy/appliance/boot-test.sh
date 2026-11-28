@@ -1270,6 +1270,34 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 		[[ $mg == *"sjbos_geoip_countries_in_use 1"* && $mg == *"sjbos_geoip_last_update_success 1"* && $mg == *sjbos_geoip_age_seconds* && $mg == *sjbos_asn_age_seconds* ]] &&
 			pass "Prometheus: the geoip metrics (1 country in use, last update ok) and sjbos_asn_age_seconds" || fail "geoip metrics: $mg"
 	fi
+	# Fail closed (0.9.17-r02). The rule in force denies everything but
+	# country:US. First the local copy (the imported test data) is damaged:
+	# ngfwd falls back to the shipped copy, the last known good.
+	ngfwd_restart() {
+		root_run systemctl restart ngfwd
+		for _ in $(seq 60); do [[ $(root_run systemctl is-active ngfwd) == active ]] && cli_run show status >/dev/null 2>&1 && break; sleep 2; done
+	}
+	root_run 'd=/var/lib/sjb-os/geoip; f=$(python3 -c "import json;print(json.load(open(\"$d/meta.json\"))[\"data_file\"])"); printf damaged >"$d/$f"'
+	ngfwd_restart
+	geo=$(cli_run show geoip)
+	[[ $geo == *"(shipped"* && $geo != *DEGRADED* && $(get 10.83.0.2 plain) == blocked ]] &&
+		pass "a damaged local country database: the shipped copy is used instead (last known good), the rule still holds" || fail "damaged local copy: ${geo:0:300}"
+	# Then no usable copy at all: rules naming countries fail closed.
+	root_run 'mv /usr/share/sjb-os/geoip /usr/share/sjb-os/geoip.boottest'
+	ngfwd_restart
+	geo=$(cli_run show geoip); st=$(cli_run show status); fwd=$(root_run nft list chain inet ngfw forward)
+	[[ $geo == *"DEGRADED"*"country:US"* && $st == *geo_degraded* && $fwd != *'@geo_us'* && $(get 10.83.0.2 plain) == blocked ]] &&
+		pass "no usable country database: DEGRADED in show geoip and show status; the negated deny rule fails closed (denies every source), the client stays blocked" ||
+		fail "no database: ${geo:0:300} / ${st:0:200}"
+	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'configure\nset rule geo-cn log yes\ncommit -m "boot test: while degraded"\nexit\nexit\n' 2>&1)
+	[[ $out == *"can't resolve"* ]] && pass "a commit naming an unresolvable country is refused" || fail "commit while degraded: ${out: -300}"
+	root_run 'mv /usr/share/sjb-os/geoip.boottest /usr/share/sjb-os/geoip'
+	ngfwd_restart
+	geo=$(cli_run show geoip); fwd=$(root_run nft list chain inet ngfw forward)
+	[[ $geo != *DEGRADED* && $fwd == *'@geo_us'* ]] && pass "the shipped database back: the rule is enforced as written again" || fail "recovery: ${geo:0:300}"
+	root_run fwctl geoip import /tmp/geo-test.csv >/dev/null 2>&1
+	v6=$(root_run 'sysctl -n net.ipv6.conf.all.forwarding net.ipv6.conf.default.forwarding' | tr '\n' ' ')
+	[[ $v6 == "0 0 " ]] && pass "IPv6 forwarding is off (all and default): no IPv6 path around IPv4-only rules" || fail "IPv6 forwarding: $v6"
 	script=$'configure\ndelete rule geo-cn\ncommit -m "boot test: geo cleanup"\nexit\nexit\n'
 	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	[[ $(get 10.83.0.2 plain) == 200 ]] && pass "geo rule removed: the client gets through again" || fail "after geo cleanup"
@@ -1655,6 +1683,31 @@ EOF
 	[[ $bad == *"signature does not match"* && $su == *"downloaded:    SJB-OS $V3"* ]] &&
 		pass "a tampered release index is refused; the downloaded release stays" || fail "tampered index: ${bad: -300} / $su"
 	root_run 'cp /root/upd/stable.good /root/upd/srv/v2/stable.json'
+	# Replay and expiry (index v2): sequence 1 was accepted. Publish
+	# sequence 2 (same release), then serve 1 again, then an expired 3.
+	root_run 'rm -rf /root/upd/seq1; cp -r /root/upd/srv/v2 /root/upd/seq1'
+	pushv2() { tar -C "$U/srv" -cf - v2 | root_run 'tar -C /root/upd/srv -xf -'; }
+	(cd "$SRC" && go run ./cmd/sjbpkg index -bundle "$WORK/v3.upgrade" -url "https://127.0.0.1:18443/sjb-os-$V3.upgrade" \
+		-notes "https://127.0.0.1:18443/notes" -key "$SIGNING_KEY" -o "$U/srv") >/dev/null && pushv2
+	ok2=$(cli_run request system upgrade check 2>&1)
+	[[ $ok2 == *"downloaded:    SJB-OS $V3"* && $ok2 != *FAILED* ]] && pass "index sequence 2 accepted (the release already downloaded is kept)" || fail "sequence 2: ${ok2: -300}"
+	root_run 'cp -r /root/upd/srv/v2 /root/upd/seq2; cp /root/upd/seq1/* /root/upd/srv/v2/'
+	rep=$(cli_run request system upgrade check 2>&1)
+	[[ $rep == *"sequence 1 is older than 2"* ]] && pass "a replayed older index (sequence 1 after 2) is refused" || fail "replay: ${rep: -300}"
+	old=$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+	(cd "$SRC" && go run ./cmd/sjbpkg index -bundle "$WORK/v3.upgrade" -url "https://127.0.0.1:18443/sjb-os-$V3.upgrade" \
+		-key "$SIGNING_KEY" -o "$U/srv" -published "$old" -lifetime 1h) >/dev/null && pushv2
+	exp=$(cli_run request system upgrade check 2>&1)
+	[[ $exp == *"expired"* ]] && pass "an expired index (sequence 3, expired two hours ago) is refused" || fail "expired: ${exp: -300}"
+	root_run 'cp /root/upd/seq2/* /root/upd/srv/v2/'
+	again=$(cli_run request system upgrade check 2>&1)
+	[[ $again == *"downloaded:    SJB-OS $V3"* && $again != *FAILED* ]] && pass "sequence 2 served again: accepted (the refused ones moved nothing)" || fail "sequence 2 again: ${again: -300}"
+	# A bundled OS package that fails to install (its postinst exits 1)
+	# rides along with the install: the upgrade must end recovery-required.
+	root_run 'set -e; d=/root/badpkg; rm -rf $d; mkdir -p $d/DEBIAN
+		printf "Package: sjb-boottest-fail\nVersion: 1.0\nArchitecture: all\nMaintainer: boot test <none@invalid>\nDescription: boot test package whose postinst fails\n" >$d/DEBIAN/control
+		printf "#!/bin/sh\necho boot test: failing on purpose >&2\nexit 1\n" >$d/DEBIAN/postinst; chmod 755 $d/DEBIAN/postinst
+		dpkg-deb --build $d /usr/share/sjb-os/packages/sjb-boottest-fail_1.0_all.deb >/dev/null'
 	script=$'configure\nset system update-check off\ncommit -m "boot test: update check off"\nexit\nexit\n'
 	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	su=$(cli_run show system updates)
@@ -1672,6 +1725,15 @@ exit
 		$su != *"downloaded:"* && $(root_run 'ls /var/lib/sjb-os/incoming/') != *auto.upgrade* ]] &&
 		pass "request system upgrade install: now SJB-OS $V3; the downloaded bundle is cleaned up" ||
 		fail "online install: ${out: -300} / $(root_run cat /etc/ngfw-version) / ${st: -300} / $su"
+	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) == *"RECOVERY REQUIRED"* ]] && break; sleep 3; done
+	ver=$(cli_run show version)
+	[[ $ver == *"RECOVERY REQUIRED"*"OS packages didn't install"* ]] &&
+		pass "a failing OS package: show version says RECOVERY REQUIRED with dpkg's error (the upgrade isn't reported complete)" || fail "failing package: ${ver: -400}"
+	root_run 'rm -f /usr/share/sjb-os/packages/sjb-boottest-fail_1.0_all.deb; dpkg --purge sjb-boottest-fail >/dev/null 2>&1; systemctl restart ngfwd'
+	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) != *"RECOVERY REQUIRED"* && $(root_run fwctl upgrade status) != *"still installing"* ]] && break; sleep 3; done
+	ver=$(cli_run show version)
+	[[ $ver != *"RECOVERY REQUIRED"* && $ver != *"still installing"* ]] &&
+		pass "the cause removed, the package step's retry at the next ngfwd start completes the upgrade" || fail "after fixing the package: ${ver: -400}"
 	root_run 'pkill -f /root/upd/serve.py; rm -f /run/systemd/system/ngfwd.service.d/boot-test-updates.conf; systemctl daemon-reload' >/dev/null 2>&1
 	out=$(root_run fwctl upgrade rollback 2>&1)
 	act=
@@ -1682,6 +1744,9 @@ exit
 	done
 	[[ $(root_run cat /etc/ngfw-version) == "$ORIG" && $act == active ]] &&
 		pass "rollback after the online install returns to $ORIG" || fail "rollback after online install: ngfwd $act: ${out: -300}"
+	jr=$(root_run fwctl upgrade status -json)
+	[[ $jr == *'"phase": "rolled-back"'* && $(root_run 'ls /var/lib/sjb-os/operation.json 2>&1') == *"No such file"* ]] &&
+		pass "the journal records the rollback as complete, and no reservation is left" || fail "journal after rollback: ${jr: -400}"
 else
 	fail "upgrade checks need Go and the signing key at $SIGNING_KEY"
 fi
