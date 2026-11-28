@@ -27,7 +27,7 @@ func TestReaders(t *testing.T) {
 	write(t, root, "proc/uptime", "1234.50 999.00\n")
 	write(t, root, "proc/loadavg", "0.50 0.25 0.10 1/100 42\n")
 	write(t, root, "proc/stat", "cpu  1000 100 500 8000 200 10 20 30 0 0\ncpu0 500 50 250 4000 100 5 10 15 0 0\ncpu1 500 50 250 4000 100 5 10 15 0 0\nintr 1\n")
-	write(t, root, "proc/meminfo", "MemTotal:        4000 kB\nMemFree:  100 kB\nMemAvailable:    3000 kB\n")
+	write(t, root, "proc/meminfo", "MemTotal:        4000 kB\nMemFree:  100 kB\nMemAvailable:    3000 kB\nSwapTotal:  2000 kB\nSwapFree:   1500 kB\n")
 	write(t, root, "proc/sys/net/netfilter/nf_conntrack_count", "17\n")
 	write(t, root, "proc/sys/net/netfilter/nf_conntrack_max", "262144\n")
 	for f, v := range map[string]string{"rx_bytes": "100", "tx_bytes": "200", "rx_packets": "3", "tx_packets": "4", "rx_errors": "0", "tx_errors": "1", "rx_dropped": "2", "tx_dropped": "0"} {
@@ -42,8 +42,8 @@ func TestReaders(t *testing.T) {
 	if s.CPUSeconds["user"] != 11 || s.CPUSeconds["system"] != 5 || s.CPUSeconds["idle"] != 80 || s.CPUSeconds["iowait"] != 2 || s.CPUSeconds["other"] < 0.599 || s.CPUSeconds["other"] > 0.601 {
 		t.Errorf("cpu: %v", s.CPUSeconds)
 	}
-	if s.MemTotal != 4000*1024 || s.MemAvailable != 3000*1024 {
-		t.Errorf("mem: %d %d", s.MemTotal, s.MemAvailable)
+	if s.MemTotal != 4000*1024 || s.MemAvailable != 3000*1024 || s.SwapTotal != 2000*1024 || s.SwapFree != 1500*1024 {
+		t.Errorf("mem: %d %d swap %d %d", s.MemTotal, s.MemAvailable, s.SwapTotal, s.SwapFree)
 	}
 	if len(s.Disks) != 1 || s.Disks[0].Size == 0 {
 		t.Errorf("disks: %+v", s.Disks)

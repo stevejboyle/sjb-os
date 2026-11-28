@@ -89,6 +89,8 @@ type System struct {
 	Load          [3]float64         `json:"load"` // 1, 5, 15 minutes
 	MemTotal      uint64             `json:"mem_total_bytes"`
 	MemAvailable  uint64             `json:"mem_available_bytes"`
+	SwapTotal     uint64             `json:"swap_total_bytes"`
+	SwapFree      uint64             `json:"swap_free_bytes"`
 	Disks         []Disk             `json:"disks"`
 	// OS is the state of the Debian packages upgrades install (nil when
 	// unknown, such as off the appliance).

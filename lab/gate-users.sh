@@ -61,6 +61,8 @@ useradd -m -s /bin/bash -c "SJB-OS administrator" admin
 passwd -l admin >/dev/null
 install -m 644 "$SRC/deploy/appliance/rootfs/etc/ssh/sshd_config.d/10-ngfw.conf" /etc/ssh/sshd_config.d/10-ngfw.conf
 install -d -m 700 /etc/ngfw /var/lib/ngfw
+# The swap file's unit (0.9.17-r03): sjb-migrate makes /var/swap when it's there.
+install -D -m 644 "$SRC/deploy/appliance/rootfs/etc/systemd/system/var-swap.swap" /etc/systemd/system/var-swap.swap
 echo "tagger tags:write $(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')" >/etc/ngfw/api-keys
 # First boot: admin's deploy key first, then the password, which creates the
 # user database and imports the key.
@@ -74,6 +76,12 @@ check "old web user file kept for rollbacks" grep -q '^admin pbkdf2-sha256' /etc
 start_ngfwd
 migrate apply >/tmp/migrate.log 2>&1 || { fail "sjb-migrate apply: $(cat /tmp/migrate.log)"; }
 check "admin's key written for sshd" grep -q "admin@deploy" /etc/ssh/sjb-keys/admin
+check "swap file: 1 GB, root-only" test "$(stat -c '%s %a %U' /var/swap 2>/dev/null)" = "1073741824 600 root"
+check "swap file: formatted as swap" test "$(dd if=/var/swap bs=1 skip=4086 count=10 2>/dev/null)" = SWAPSPACE2
+check "swap file: nothing half-made left" test ! -e /var/swap.new
+SWAP_INODE=$(stat -c %i /var/swap 2>/dev/null)
+migrate apply >/tmp/migrate.log 2>&1 || fail "sjb-migrate apply (second run): $(cat /tmp/migrate.log)"
+check "swap file: kept as it is by the next start" test "$(stat -c %i /var/swap 2>/dev/null)" = "$SWAP_INODE"
 check "admin's shell is the captive CLI" test "$(getent passwd admin | cut -d: -f7)" = /usr/lib/sjb-os/login-shell
 check "sshd PAM uses the lockout stack" grep -qx '@include sjb-auth' /etc/pam.d/sshd
 check "console PAM uses the lockout stack" grep -qx '@include sjb-auth-console' /etc/pam.d/login
@@ -156,12 +164,14 @@ check "undo: bob locked for the old version" bash -c '[[ $(passwd -S bob | cut -
 check "undo: admin's keys back in its home" grep -q "admin@deploy" /home/admin/.ssh/authorized_keys
 check "undo: PAM back to Debian's" bash -c 'grep -qx "@include common-auth" /etc/pam.d/sshd && grep -qx "@include common-auth" /etc/pam.d/login && [[ ! -e /etc/pam.d/sjb-auth ]]'
 check "undo: admin's web password still in the old file" grep -q '^admin pbkdf2-sha256' /etc/ngfw/web-users
+check "undo: swap file removed for the old version" test ! -e /var/swap
 
 stop_ngfwd
 start_ngfwd
 migrate apply >/tmp/migrate.log 2>&1 || fail "sjb-migrate apply again: $(cat /tmp/migrate.log)"
 check "upgrade again: bob back in sjbadm and unlocked" bash -c 'id -nG bob | grep -qw sjbadm && [[ $(passwd -S bob | cut -d" " -f2) == P ]]'
 check "upgrade again: PAM lockout back" grep -qx '@include sjb-auth' /etc/pam.d/sshd
+check "upgrade again: swap file back" test "$(dd if=/var/swap bs=1 skip=4086 count=10 2>/dev/null)" = SWAPSPACE2
 check "upgrade again: bob still policy-only" bash -c "runuser -u bob -- $BIN/fwctl -socket $SOCK shell -c 'show whoami' | grep -q 'role policy-only'"
 
 cli request user delete bob >/dev/null

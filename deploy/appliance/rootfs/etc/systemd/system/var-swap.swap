@@ -1,0 +1,13 @@
+# SJB-OS swap file (0.9.17-r03). With no swap, an appliance that runs short
+# of memory stops responding instead of slowing down. sjb-migrate creates
+# /var/swap (1 GB, only with disk to spare) and enables this unit.
+[Unit]
+Description=SJB-OS swap file
+ConditionPathExists=/var/swap
+
+[Swap]
+What=/var/swap
+Priority=-2
+
+[Install]
+WantedBy=swap.target

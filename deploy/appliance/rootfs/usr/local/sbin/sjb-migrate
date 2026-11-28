@@ -21,6 +21,9 @@ RBAC_VERSION=0.9.9-r09
 NAT_VERSION=0.9.10-r01
 # First version with the SNMP agent (snmpd, in the management VRF).
 SNMP_VERSION=0.9.13-r01
+# First version with the swap file (/var/swap, unit var-swap.swap).
+SWAP_VERSION=0.9.17-r03
+SWAP=/var/swap
 FAILLOCK="deny=5 unlock_time=900"
 log() { echo "sjb-migrate: $*"; }
 
@@ -124,6 +127,32 @@ SH
 			--description="SJB-OS bundled packages" /usr/local/sbin/sjb-packages || true
 	fi
 
+	# A swap file: with none, an appliance short of memory stops responding
+	# instead of slowing down (an install froze one with 4 GB, the IPS and
+	# TLS decryption). 1 GB, made once, and only with 3 GB of disk to spare.
+	if [[ -f /etc/systemd/system/var-swap.swap ]]; then
+		if [[ ! -e $SWAP ]]; then
+			local avail
+			avail=$(df --output=avail -B1M / | tail -1 | tr -d ' ')
+			if (( avail >= 4096 )); then
+				rm -f "$SWAP.new"
+				if fallocate -l 1G "$SWAP.new" && chmod 600 "$SWAP.new" && mkswap -q "$SWAP.new" >/dev/null && mv "$SWAP.new" "$SWAP"; then
+					log "1 GB swap file created ($SWAP)"
+				else
+					rm -f "$SWAP.new"
+					log "couldn't create the swap file; continuing without one"
+				fi
+			else
+				log "no swap file: ${avail} MB of disk free, 4096 needed"
+			fi
+		fi
+		if [[ -e $SWAP ]]; then
+			systemctl -q is-enabled var-swap.swap 2>/dev/null || systemctl enable --quiet var-swap.swap || log "couldn't enable the swap file"
+			systemctl -q is-active var-swap.swap 2>/dev/null || systemctl start --no-block var-swap.swap || log "couldn't start the swap file"
+		fi
+		[[ -f /etc/sysctl.d/91-sjb-swap.conf ]] && sysctl -q -p /etc/sysctl.d/91-sjb-swap.conf >/dev/null || true
+	fi
+
 	# App Identification (appidd) runs from boot once a bundle has shipped it.
 	if [[ -x /usr/local/sbin/appidd ]] && ! systemctl -q is-enabled appidd 2>/dev/null; then
 		systemctl enable --now --no-block --quiet appidd && log "App Identification (appidd) enabled"
@@ -222,6 +251,14 @@ undo() {
 		rm -f /etc/snmp/snmpd.conf /run/sjb-os/metrics.json
 		sed -i '/^usmUser /d' /var/lib/snmp/snmpd.conf 2>/dev/null || true
 		log "SNMP agent stopped and its config removed for $target"
+	fi
+	# Before the swap file: turn it off and remove it (the rollback removes
+	# its unit and sysctl file), and put the kernel's default swappiness back.
+	if version_lt "$target" "$SWAP_VERSION" && { [[ -e $SWAP ]] || systemctl -q is-enabled var-swap.swap 2>/dev/null; }; then
+		systemctl disable --now --quiet var-swap.swap 2>/dev/null || swapoff "$SWAP" 2>/dev/null || true
+		rm -f "$SWAP" "$SWAP.new"
+		sysctl -q vm.swappiness=60 >/dev/null || true
+		log "swap file turned off and removed for $target"
 	fi
 	# Before 0.9.9 sshd read root's key from $SHARE/root-keys: put it back.
 	if version_lt "$target" 0.9.9 && [[ -s $ROOT_KEYS && ! -e $SHARE/root-keys/authorized_keys ]]; then

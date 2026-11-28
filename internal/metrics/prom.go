@@ -87,6 +87,8 @@ func WritePrometheus(out io.Writer, s Snapshot) error {
 	}
 	p.one("sjbos_memory_total_bytes", "gauge", "Total memory.", float64(s.System.MemTotal))
 	p.one("sjbos_memory_available_bytes", "gauge", "Memory available for new work.", float64(s.System.MemAvailable))
+	p.one("sjbos_swap_total_bytes", "gauge", "Swap space.", float64(s.System.SwapTotal))
+	p.one("sjbos_swap_free_bytes", "gauge", "Swap space free.", float64(s.System.SwapFree))
 	if o := s.System.OS; o != nil {
 		p.one("sjbos_reboot_required", "gauge", "1 when a newer kernel is installed than the one running (or the running kernel was removed).", b2f(o.RebootRequired), "kernel", o.Kernel)
 		p.family("sjbos_os_packages_state", "gauge", "State of the last OS package install (1 for the current state).")

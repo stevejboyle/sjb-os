@@ -103,6 +103,10 @@ func readMem(path string, s *System) {
 			s.MemTotal = n * 1024
 		case "MemAvailable:":
 			s.MemAvailable = n * 1024
+		case "SwapTotal:":
+			s.SwapTotal = n * 1024
+		case "SwapFree:":
+			s.SwapFree = n * 1024
 		}
 	}
 }
