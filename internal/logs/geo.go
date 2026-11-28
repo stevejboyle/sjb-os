@@ -4,8 +4,12 @@ import "strconv"
 
 // Geo is where an entry's addresses are: the country and autonomous system
 // of the source and of the destination. ngfwd looks them up when the entry
-// is read or forwarded (Journal.Geo), from the databases in use then, so
-// an old entry read after a monthly refresh shows the newer data.
+// is read or forwarded (Journal.Geo), not when the connection happened, so
+// an old entry read after a monthly refresh shows the newer data. GeoDB,
+// ASNDB and GeoEnriched say which data classified it and when: both
+// lookups come from one snapshot of the databases. A database that isn't
+// there is "none", which tells "no data" apart from "no country" (a blank
+// country with a database means a private, reserved or unlisted address).
 type Geo struct {
 	SrcCountry string `json:"src_country,omitempty"`
 	SrcASN     uint32 `json:"src_asn,omitempty"`
@@ -13,11 +17,16 @@ type Geo struct {
 	DstCountry string `json:"dst_country,omitempty"`
 	DstASN     uint32 `json:"dst_asn,omitempty"`
 	DstASOrg   string `json:"dst_as_org,omitempty"`
+	// GeoDB and ASNDB name the databases ("dbip-country-lite 2026-11", or
+	// "none"); GeoEnriched is when the lookup ran (RFC 3339, UTC).
+	GeoDB       string `json:"geo_db,omitempty"`
+	ASNDB       string `json:"asn_db,omitempty"`
+	GeoEnriched string `json:"geo_enriched,omitempty"`
 }
 
-// GeoFunc returns the country (ISO code) and AS of an address; "" and 0
-// when unknown (private and reserved ranges, IPv6, no database).
-type GeoFunc func(addr string) (country string, asn uint32, org string)
+// GeoFunc enriches a source and destination address from one snapshot of
+// the databases; nil leaves entries unenriched.
+type GeoFunc func(src, dst string) Geo
 
 // fill sets g from f for src and dst, replacing whatever g held (a journal
 // line never supplies these). A nil f leaves g empty.
@@ -26,8 +35,7 @@ func (g *Geo) fill(f GeoFunc, src, dst string) {
 	if f == nil {
 		return
 	}
-	g.SrcCountry, g.SrcASN, g.SrcASOrg = f(src)
-	g.DstCountry, g.DstASN, g.DstASOrg = f(dst)
+	*g = f(src, dst)
 }
 
 // ASText is an AS as the logs show it: "AS15169 Google LLC".

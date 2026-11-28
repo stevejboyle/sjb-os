@@ -191,7 +191,7 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 	// Log forwarding to syslog servers (a SIEM): one journal follower,
 	// started only while the running config has log servers.
 	fwd := &logfwd.Forwarder{
-		Journal:    logs.Journal{ZoneOf: d.ZoneOf, RuleName: d.RuleName, Geo: d.GeoOf},
+		Journal:    logs.Journal{ZoneOf: d.ZoneOf, RuleName: d.RuleName, Geo: d.GeoPair},
 		Source:     logfwd.Journalctl(journalctlPath),
 		CursorFile: logfwd.CursorPath(stateDir),
 		Version:    installedVersion(),
@@ -285,7 +285,7 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 		}
 	}
 	d.SetAppID(appid.Source{StatsFile: appidStats})
-	logReader := logs.Journal{Path: journalctlPath, ZoneOf: d.ZoneOf, RuleName: d.RuleName, Geo: d.GeoOf}
+	logReader := logs.Journal{Path: journalctlPath, ZoneOf: d.ZoneOf, RuleName: d.RuleName, Geo: d.GeoPair}
 	d.SetLogs(logReader)
 	d.SetAPIKeysFile(apiKeys)
 	mgmt := http.NewServeMux()

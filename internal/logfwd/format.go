@@ -226,6 +226,7 @@ func geoExt(g logs.Geo) []kv {
 	return []kv{
 		{"sjbSrcCountry", g.SrcCountry}, {"sjbSrcAsn", asn(g.SrcASN)}, {"sjbSrcAsOrg", g.SrcASOrg},
 		{"sjbDstCountry", g.DstCountry}, {"sjbDstAsn", asn(g.DstASN)}, {"sjbDstAsOrg", g.DstASOrg},
+		{"sjbGeoDb", g.GeoDB}, {"sjbAsnDb", g.ASNDB}, {"sjbGeoAt", g.GeoEnriched},
 	}
 }
 

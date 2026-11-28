@@ -7,7 +7,7 @@ import (
 
 // testGeo: 93.184.216.34 in US/AS15133, 1.1.1.1 in AU/AS13335, a threat's
 // 203.0.113.9 in CN/AS4134; everything else unknown.
-func testGeo(addr string) (string, uint32, string) {
+func testGeoOne(addr string) (string, uint32, string) {
 	switch addr {
 	case "93.184.216.34":
 		return "US", 15133, "Edgecast Inc."
@@ -17,6 +17,15 @@ func testGeo(addr string) (string, uint32, string) {
 		return "CN", 4134, "Chinanet"
 	}
 	return "", 0, ""
+}
+
+// testGeo is testGeoOne for both addresses, with database names.
+func testGeo(src, dst string) Geo {
+	var g Geo
+	g.SrcCountry, g.SrcASN, g.SrcASOrg = testGeoOne(src)
+	g.DstCountry, g.DstASN, g.DstASOrg = testGeoOne(dst)
+	g.GeoDB, g.ASNDB, g.GeoEnriched = "dbip-country-lite 2026-11", "dbip-asn-lite 2026-11", "2026-11-28T12:00:00Z"
+	return g
 }
 
 func TestTrafficGeo(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/compiler"
 	"github.com/stevejboyle/sjb-os/internal/config"
 	"github.com/stevejboyle/sjb-os/internal/geoip"
+	"github.com/stevejboyle/sjb-os/internal/logs"
 )
 
 // geoState is the country and AS databases in use. Its fields are guarded
@@ -38,26 +39,38 @@ type geoState struct {
 	saveASN func(*geoip.ASNDB) error
 }
 
-// geoDBs is what GeoOf reads.
+// geoDBs is what GeoOf reads: the databases and their names, published
+// together so a lookup's data and the version it reports always match.
 type geoDBs struct {
-	db  *geoip.DB
-	asn *geoip.ASNDB
+	db            *geoip.DB
+	asn           *geoip.ASNDB
+	dbName, asnDB string
 }
 
 // publishGeoLocked makes the databases in use visible to GeoOf.
 func (d *Daemon) publishGeoLocked() {
-	d.geoLookup.Store(&geoDBs{db: d.geo.db, asn: d.geo.asn})
+	g := &geoDBs{db: d.geo.db, asn: d.geo.asn, dbName: "none", asnDB: "none"}
+	if g.db != nil {
+		g.dbName = geoip.Source + " " + g.db.Meta().Month
+	}
+	if g.asn != nil {
+		g.asnDB = geoip.ASNSource + " " + g.asn.Meta().Month
+	}
+	d.geoLookup.Store(g)
 }
 
-// GeoOf returns the country and AS of an address for the logs: "" and 0
-// for private and reserved ranges (DB-IP's ZZ), IPv6, bad input and
-// missing data. It never takes d.mu, so reading logs never waits on a
-// commit.
+// GeoOf returns the country and AS of an address: "" and 0 for private
+// and reserved ranges (DB-IP's ZZ), IPv6, bad input and missing data. It
+// never takes d.mu, so reading logs never waits on a commit.
 func (d *Daemon) GeoOf(addr string) (country string, asn uint32, org string) {
 	g := d.geoLookup.Load()
 	if g == nil {
 		return "", 0, ""
 	}
+	return g.lookup(addr)
+}
+
+func (g *geoDBs) lookup(addr string) (country string, asn uint32, org string) {
 	a, err := netip.ParseAddr(addr)
 	if err != nil || !a.Is4() {
 		return "", 0, ""
@@ -67,6 +80,22 @@ func (d *Daemon) GeoOf(addr string) (country string, asn uint32, org string) {
 	}
 	asn, org = g.asn.Lookup(a)
 	return country, asn, org
+}
+
+// GeoPair enriches a log entry's source and destination for the logs
+// (logs.Journal.Geo): both from one snapshot of the databases, with that
+// snapshot's names and the time of the lookup. Lock-free, like GeoOf.
+func (d *Daemon) GeoPair(src, dst string) logs.Geo {
+	g := d.geoLookup.Load()
+	if g == nil {
+		return logs.Geo{}
+	}
+	var out logs.Geo
+	out.SrcCountry, out.SrcASN, out.SrcASOrg = g.lookup(src)
+	out.DstCountry, out.DstASN, out.DstASOrg = g.lookup(dst)
+	out.GeoDB, out.ASNDB = g.dbName, g.asnDB
+	out.GeoEnriched = d.Now().UTC().Format(time.RFC3339)
+	return out
 }
 
 // GeoIPCheck is the outcome of the last update check.

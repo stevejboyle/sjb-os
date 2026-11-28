@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stevejboyle/sjb-os/internal/accounts"
 	"github.com/stevejboyle/sjb-os/internal/geoip"
+	"github.com/stevejboyle/sjb-os/internal/logs"
 	"github.com/stevejboyle/sjb-os/internal/nft"
 )
 
@@ -209,3 +211,71 @@ func TestGeoConcurrentUpdateAndImport(t *testing.T) {
 }
 
 func mustAddr(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+// Log enrichment names the databases that classified each entry, both
+// lookups and the names from one snapshot, even while a database is being
+// replaced.
+func TestGeoPairVersions(t *testing.T) {
+	d, _ := setup(t)
+	if g := d.GeoPair("1.0.1.5", "8.8.8.8"); g != (logs.Geo{}) {
+		t.Errorf("no geo support: %+v", g)
+	}
+	root := t.TempDir()
+	d.Now = func() time.Time { return time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC) }
+	d.SetGeoIP(geoip.Store{Shipped: filepath.Join(root, "share"), Local: filepath.Join(root, "var")}, nil)
+	if g := d.GeoPair("1.0.1.5", "8.8.8.8"); g.GeoDB != "none" || g.ASNDB != "none" || g.SrcCountry != "" {
+		t.Errorf("no databases: %+v", g)
+	}
+	// October's country data, no AS data: independent versions.
+	if _, err := d.ImportGeoIP(accounts.Root, []byte("1.0.1.0,1.0.3.255,CN\n")); err != nil {
+		t.Fatal(err)
+	}
+	g := d.GeoPair("1.0.1.5", "8.8.8.8")
+	if g.GeoDB != "dbip-country-lite 2026-10" || g.ASNDB != "none" || g.SrcCountry != "CN" || g.DstCountry != "" || g.GeoEnriched != "2026-10-15T12:00:00Z" {
+		t.Errorf("October: %+v", g)
+	}
+	// November's moves 1.0.1.0/22 to JP: the same entry read again says JP
+	// and names November.
+	d.Now = func() time.Time { return time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC) }
+	d.ImportGeoIP(accounts.Root, []byte("1.0.1.0,1.0.3.255,JP\n"))
+	d.ImportGeoIP(accounts.Root, []byte("1.0.1.0,1.0.1.255,2497,\"IIJ\"\n"))
+	g = d.GeoPair("1.0.1.5", "8.8.8.8")
+	if g.GeoDB != "dbip-country-lite 2026-11" || g.ASNDB != "dbip-asn-lite 2026-11" || g.SrcCountry != "JP" || g.SrcASN != 2497 {
+		t.Errorf("November: %+v", g)
+	}
+
+	// Concurrent replacement: every result's country matches the month it
+	// names (CN in October-tagged data, JP in November's).
+	var month atomic.Int32
+	month.Store(11)
+	d.Now = func() time.Time { return time.Date(2026, time.Month(month.Load()), 2, 12, 0, 0, 0, time.UTC) }
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			m, cc := int32(10), "CN"
+			if i%2 == 1 {
+				m, cc = 11, "JP"
+			}
+			month.Store(m)
+			// An import always installs (operator's choice), whatever month.
+			d.ImportGeoIP(accounts.Root, []byte("1.0.1.0,1.0.3.255,"+cc+"\n"))
+		}
+	}()
+	for i := 0; i < 2000; i++ {
+		g := d.GeoPair("1.0.1.5", "8.8.8.8")
+		want := map[string]string{"dbip-country-lite 2026-10": "CN", "dbip-country-lite 2026-11": "JP"}[g.GeoDB]
+		if want == "" || g.SrcCountry != want {
+			t.Fatalf("data and version from different snapshots: %+v", g)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
