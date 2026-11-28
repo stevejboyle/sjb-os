@@ -153,7 +153,7 @@ func TestFetch(t *testing.T) {
 	full := sample
 	var served []string
 	months := map[string][]byte{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		served = append(served, r.URL.Path)
 		for m, b := range months {
 			if strings.HasSuffix(r.URL.Path, "dbip-country-lite-"+m+".csv.gz") {
@@ -222,7 +222,7 @@ func TestMonths(t *testing.T) {
 }
 
 func TestFetchSizeCap(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write(bytes.Repeat([]byte("x"), 2048))
 	}))
 	defer srv.Close()

@@ -73,7 +73,7 @@ func TestUpdateAndBuild(t *testing.T) {
 	tgz := tarball(t, map[string]string{"emerging-scan.rules": sample, "classification.config": "config classification: bad-unknown,Bad,2\n", "LICENSE": "x"})
 	sum := md5.Sum(tgz)
 	corrupt := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, ".md5"):
 			if corrupt {

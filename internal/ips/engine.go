@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/stevejboyle/sjb-os/internal/netfetch"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -104,10 +105,7 @@ func (e *Engine) Fetch(ctx context.Context) (Status, error) {
 	if url == "" {
 		url = ETOpenURL
 	}
-	client := e.Client
-	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
-	}
+	client := netfetch.Client(e.Client, 2*time.Minute) // https only, redirects included
 	tgz, err := Download(ctx, client, url)
 	if err == nil {
 		_, err = Unpack(tgz)
@@ -134,7 +132,7 @@ func versionOf(ctx context.Context, client *http.Client, url string) string {
 	if err != nil {
 		return ""
 	}
-	resp, err := client.Do(req)
+	resp, err := netfetch.Get(client, req)
 	if err != nil {
 		return ""
 	}

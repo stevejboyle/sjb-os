@@ -123,7 +123,7 @@ func TestFetchASN(t *testing.T) {
 	MinASNRows, MinASNs = 3, 2
 	defer func() { MinASNRows, MinASNs = 200000, 10000 }()
 	status := http.StatusServiceUnavailable
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/dbip-asn-lite-2026-12.csv.gz"):
 			http.Error(w, "x", status)

@@ -8,6 +8,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
+	"github.com/stevejboyle/sjb-os/internal/netfetch"
 	"io"
 	"net/http"
 	"path"
@@ -30,7 +31,7 @@ func Download(ctx context.Context, client *http.Client, url string) ([]byte, err
 			return nil, err
 		}
 		req.Header.Set("User-Agent", "SJB-OS IPS")
-		resp, err := client.Do(req)
+		resp, err := netfetch.Get(client, req)
 		if err != nil {
 			return nil, err
 		}

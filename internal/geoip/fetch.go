@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/stevejboyle/sjb-os/internal/netfetch"
 	"io"
 	"net/http"
 	"time"
@@ -68,9 +69,7 @@ func FetchASN(ctx context.Context, client *http.Client, now time.Time, have stri
 // error, so a passing network fault never installs (or ships) an older
 // month than it should.
 func fetchNewest(ctx context.Context, client *http.Client, source string, now time.Time, have string) ([]byte, string, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
-	}
+	client = netfetch.Client(client, 2*time.Minute) // https only, redirects included
 	var errs []error
 	for _, m := range Months(now) {
 		if have != "" && m <= have {
@@ -97,7 +96,7 @@ func get(ctx context.Context, client *http.Client, url string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "SJB-OS geoip")
-	resp, err := client.Do(req)
+	resp, err := netfetch.Get(client, req)
 	if err != nil {
 		return nil, err
 	}

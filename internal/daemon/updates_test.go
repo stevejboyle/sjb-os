@@ -30,6 +30,8 @@ type updateServer struct {
 	files map[string][]byte
 	gets  int
 	seq   uint64 // the last v2 sequence published
+	// redirects send a path elsewhere.
+	redirects map[string]string
 }
 
 // snapshot and restore copy what the server serves.
@@ -55,7 +57,12 @@ func newUpdateServer(t *testing.T, key ed25519.PrivateKey) *updateServer {
 		s.mu.Lock()
 		s.gets++
 		b, ok := s.files[r.URL.Path]
+		to := s.redirects[r.URL.Path]
 		s.mu.Unlock()
+		if to != "" {
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -605,5 +612,85 @@ func TestUpdateCheckRefusesLegacyIndex(t *testing.T) {
 	})
 	if _, err := fx.d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "schema 1") {
 		t.Errorf("legacy index: %v", err)
+	}
+}
+
+// Disk space: only what is free counts, a failed replacement keeps the
+// verified bundle, and abandoned partial downloads are tidied at start.
+func TestUpdateDiskAccounting(t *testing.T) {
+	fx := setupUpdates(t, "")
+	d := fx.d
+	s1 := fx.stageNewer(t, "0.9.17-r01", t0)
+	u := d.updates.Load()
+	p1 := u.pathOf(s1)
+
+	// A newer release that only fits if the staged one were deleted first:
+	// refused, and the staged one stays usable.
+	b2 := testBundle(t, fx.key, "0.9.17-r02")
+	fx.free = uint64(len(b2)) + updateDiskMargin - 1
+	fx.srv.publish("0.9.17-r02", b2, t0.Add(time.Hour), nil)
+	st, err := d.CheckUpdates(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not enough disk space") {
+		t.Fatalf("replacement without space: %v", err)
+	}
+	if st.Staged == nil || st.Staged.SHA256 != s1.SHA256 || !st.UpdateReady {
+		t.Errorf("the verified bundle was lost: %+v", st.Staged)
+	}
+	if _, err := os.Stat(p1); err != nil {
+		t.Errorf("staged file removed: %v", err)
+	}
+
+	// The free-space query fails: an explicit error, nothing downloaded.
+	u.src.FreeBytes = func(string) (uint64, error) { return 0, errors.New("statfs: injected") }
+	if _, err := d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "can't tell how much disk space") {
+		t.Errorf("statfs failure: %v", err)
+	}
+
+	// The download is cut short: the partial file is removed and the
+	// staged bundle stays.
+	u.src.FreeBytes = func(string) (uint64, error) { return 1 << 40, nil }
+	fx.srv.mu.Lock()
+	for k, v := range fx.srv.files {
+		if strings.HasSuffix(k, "0.9.17-r02.upgrade") {
+			fx.srv.files[k] = v[:len(v)/2]
+		}
+	}
+	fx.srv.mu.Unlock()
+	if _, err := d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Errorf("cut-short download: %v", err)
+	}
+	if parts, _ := filepath.Glob(filepath.Join(u.incoming(), "*.part")); len(parts) != 0 {
+		t.Errorf("partial downloads left: %v", parts)
+	}
+	if st := d.Updates(); st.Staged == nil || st.Staged.SHA256 != s1.SHA256 {
+		t.Error("the staged bundle didn't survive a failed download")
+	}
+
+	// A crash mid-download leaves a .part: the next start removes it and
+	// keeps the staged bundle.
+	os.WriteFile(filepath.Join(u.incoming(), strings.Repeat("ab", 32)+".part"), []byte("half"), 0o600)
+	fx.setUpdates()
+	if parts, _ := filepath.Glob(filepath.Join(u.incoming(), "*.part")); len(parts) != 0 {
+		t.Errorf("abandoned partial download kept: %v", parts)
+	}
+	if _, err := os.Stat(p1); err != nil {
+		t.Errorf("restart removed the staged bundle: %v", err)
+	}
+}
+
+// A redirect to plain http anywhere in the chain is refused, index or bundle.
+func TestUpdateRefusesHTTPRedirect(t *testing.T) {
+	fx := setupUpdates(t, "")
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer plain.Close()
+	b := testBundle(t, fx.key, "0.9.17-r01")
+	fx.srv.publish("0.9.17-r01", b, t0, func(ix *upgrade.Index) {
+		ix.Latest.URL = fx.srv.srv.URL + "/redirect-to-http"
+	})
+	fx.srv.mu.Lock()
+	fx.srv.redirects = map[string]string{"/redirect-to-http": plain.URL + "/b.upgrade"}
+	fx.srv.mu.Unlock()
+	if _, err := fx.d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "must use https") {
+		t.Errorf("bundle redirect to http: %v", err)
 	}
 }

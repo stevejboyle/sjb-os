@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/stevejboyle/sjb-os/internal/netfetch"
 	"io"
 	"net/http"
 	"os"
@@ -277,10 +278,8 @@ func (d *Daemon) runUpdateCheck(ctx context.Context, u *updatesState, server str
 	if err != nil {
 		return res, err
 	}
-	client := u.src.Client
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Minute}
-	}
+	// https only, every redirect included; an injected client can't skip it.
+	client := netfetch.Client(u.src.Client, 30*time.Minute)
 	base := strings.TrimRight(server, "/") + "/"
 	// Freshness needs a clock to judge it by.
 	if u.src.ClockSynced != nil {
@@ -381,7 +380,7 @@ func (d *Daemon) downloadUpdate(ctx context.Context, u *updatesState, client *ht
 		return "", err
 	}
 	req.Header.Set("User-Agent", "SJB-OS/"+d.version)
-	resp, err := client.Do(req)
+	resp, err := netfetch.Get(client, req)
 	if err != nil {
 		return "", fmt.Errorf("download %s: %w", rel.Version, err)
 	}
@@ -439,7 +438,7 @@ func updateGet(ctx context.Context, client *http.Client, url string, limit int64
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "SJB-OS/"+version)
-	resp, err := client.Do(req)
+	resp, err := netfetch.Get(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("update server: %w", err)
 	}

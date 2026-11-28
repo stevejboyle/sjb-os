@@ -135,7 +135,7 @@ func TestGeoIPUpdateBoth(t *testing.T) {
 		geoip.MinRows, geoip.MinCountries, geoip.MinASNRows, geoip.MinASNs = 200000, 200, 200000, 10000
 	}()
 	asnStatus := http.StatusServiceUnavailable
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "dbip-country-lite-2026-12"):
 			w.Write(gzipped(testCountryCSV))
