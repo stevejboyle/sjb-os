@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
 	"github.com/stevejboyle/sjb-os/internal/accounts"
 	"github.com/stevejboyle/sjb-os/internal/upgrade"
 )
@@ -119,7 +120,7 @@ func (fx *updatesFixture) setUpdates() {
 	fx.d.SetUpdates(UpdateSource{
 		Installer: &upgrade.Installer{Root: fx.root},
 		Client:    fx.srv.srv.Client(),
-		Start:     func(p string) error { fx.started = append(fx.started, p); return nil },
+		Start:     func(p, sum, version string) error { fx.started = append(fx.started, p); return nil },
 		FreeBytes: func(string) (uint64, error) { return fx.free, nil },
 	})
 }
@@ -148,7 +149,7 @@ func TestUpdateCheckDownloadsAndInstalls(t *testing.T) {
 	if len(fx.started) != 0 {
 		t.Fatal("a check installed something")
 	}
-	staged := filepath.Join(fx.root, upgrade.StateDir, "incoming", stagedUpdateName)
+	staged := filepath.Join(fx.root, upgrade.StateDir, "incoming", st.Staged.SHA256+".upgrade")
 	if _, err := os.Stat(staged); err != nil {
 		t.Fatal(err)
 	}
@@ -323,5 +324,165 @@ func TestUpdatesUnavailable(t *testing.T) {
 	}
 	if d.updatesMetrics() != nil {
 		t.Error("metrics without online updates")
+	}
+}
+
+// stageNewer publishes and downloads a newer release, returning its
+// staged status.
+func (fx *updatesFixture) stageNewer(t *testing.T, version string, when time.Time) *StagedUpdate {
+	t.Helper()
+	fx.srv.publish(version, testBundle(t, fx.key, version), when, nil)
+	st, err := fx.d.CheckUpdates(context.Background())
+	if err != nil || st.Staged == nil || st.Staged.Version != version {
+		t.Fatalf("staging %s: %+v %v", version, st, err)
+	}
+	return st.Staged
+}
+
+func TestInstallCoordination(t *testing.T) {
+	fx := setupUpdates(t, "")
+	d := fx.d
+	s := fx.stageNewer(t, "0.9.17-r01", t0)
+	in := &upgrade.Installer{Root: fx.root}
+
+	// The install reserves the exact artifact and hands fwctl its hash
+	// and version.
+	var gotSHA, gotVersion string
+	d.updates.Load().src.Start = func(p, sum, version string) error {
+		fx.started = append(fx.started, p)
+		gotSHA, gotVersion = sum, version
+		return nil
+	}
+	if _, err := d.InstallUpdate(accounts.Root); err != nil {
+		t.Fatal(err)
+	}
+	if gotSHA != s.SHA256 || gotVersion != "0.9.17-r01" || !strings.HasSuffix(fx.started[0], s.SHA256+".upgrade") {
+		t.Errorf("fwctl was given %s %s %v", gotSHA, gotVersion, fx.started)
+	}
+	r := in.Reserved()
+	if r == nil || r.Op != "install" || r.SHA256 != s.SHA256 || r.By != accounts.Root.Author() {
+		t.Fatalf("reservation: %+v", r)
+	}
+
+	// While it holds: a second install, a check, a commit, a rollback of a
+	// revision and a web UI rollback are all refused, with what's going on.
+	if _, err := d.InstallUpdate(accounts.Root); !errors.Is(err, upgrade.ErrBusy) {
+		t.Errorf("second install: %v", err)
+	}
+	if _, err := d.CheckUpdates(context.Background()); !errors.Is(err, upgrade.ErrBusy) {
+		t.Errorf("check during an install: %v", err)
+	}
+	d.SetCandidate(lab(t))
+	if _, err := d.Commit("steve", "during the upgrade", 0); !errors.Is(err, upgrade.ErrBusy) || !strings.Contains(err.Error(), "install of SJB-OS 0.9.17-r01") {
+		t.Errorf("commit during an install: %v", err)
+	}
+	if HTTPStatus(fmt.Errorf("%w: x", upgrade.ErrBusy)) != http.StatusConflict {
+		t.Error("busy isn't a 409")
+	}
+	if _, err := d.Rollback(1, "steve"); !errors.Is(err, upgrade.ErrBusy) {
+		t.Errorf("rollback of a revision during an install: %v", err)
+	}
+	if err := in.Reserve(upgrade.Operation{Op: "rollback"}); !errors.Is(err, upgrade.ErrBusy) {
+		t.Errorf("upgrade rollback during an install: %v", err)
+	}
+	// The staged bundle the install reserved is never tidied away.
+	d.updates.Load().mu.Lock()
+	d.updates.Load().tidyLocked()
+	d.updates.Load().mu.Unlock()
+	if _, err := os.Stat(fx.started[0]); err != nil {
+		t.Errorf("the reserved bundle was removed: %v", err)
+	}
+
+	// The install ends (fwctl removes the reservation): commits work again.
+	in.Release(*r)
+	if _, err := d.Commit("steve", "after", 0); err != nil {
+		t.Errorf("commit after the install: %v", err)
+	}
+}
+
+func TestInstallRefusals(t *testing.T) {
+	fx := setupUpdates(t, "")
+	d := fx.d
+	s := fx.stageNewer(t, "0.9.17-r01", t0)
+	u := d.updates.Load()
+
+	// A check under way: no install.
+	u.mu.Lock()
+	u.checking = true
+	u.mu.Unlock()
+	if _, err := d.InstallUpdate(accounts.Root); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Errorf("install during a check: %v", err)
+	}
+	u.mu.Lock()
+	u.checking = false
+	u.mu.Unlock()
+
+	// The staged file changed after it was verified: refused, and the
+	// reservation is released.
+	p := u.pathOf(s)
+	b, _ := os.ReadFile(p)
+	os.WriteFile(p, append(b, 'x'), 0o600)
+	if _, err := d.InstallUpdate(accounts.Root); err == nil || !strings.Contains(err.Error(), "changed or is missing") {
+		t.Errorf("tampered staged file: %v", err)
+	}
+	if (&upgrade.Installer{Root: fx.root}).Reserved() != nil {
+		t.Error("a refused install left its reservation")
+	}
+	os.WriteFile(p, b, 0o600)
+
+	// Launching fwctl fails: the reservation is released.
+	u.src.Start = func(string, string, string) error { return errors.New("systemd-run failed") }
+	if _, err := d.InstallUpdate(accounts.Root); err == nil {
+		t.Error("install reported success when fwctl didn't start")
+	}
+	if (&upgrade.Installer{Root: fx.root}).Reserved() != nil {
+		t.Error("a failed launch left its reservation")
+	}
+}
+
+// A newer release downloaded while an older one is reserved for install
+// never replaces or removes it: bundles are named by their hash.
+func TestNewerDownloadKeepsReservedBundle(t *testing.T) {
+	fx := setupUpdates(t, "")
+	d := fx.d
+	s1 := fx.stageNewer(t, "0.9.17-r01", t0)
+	in := &upgrade.Installer{Root: fx.root}
+	p1 := d.updates.Load().pathOf(s1)
+	// Reserved, then the reservation's install is running in fwctl (the
+	// lock is what a running install holds; the reservation stays too).
+	in.Reserve(upgrade.Operation{Op: "install", SHA256: s1.SHA256, Version: s1.Version, Path: p1})
+	// No check runs while it holds, so nothing can replace or tidy it.
+	if _, err := d.CheckUpdates(context.Background()); !errors.Is(err, upgrade.ErrBusy) {
+		t.Fatalf("check while reserved: %v", err)
+	}
+	b1, err := os.ReadFile(p1)
+	sum := sha256.Sum256(b1)
+	if err != nil || hex.EncodeToString(sum[:]) != s1.SHA256 {
+		t.Fatalf("the reserved bundle changed: %v", err)
+	}
+	// Once released, a newer release downloads to a file of its own.
+	in.Release(upgrade.Operation{Op: "install", SHA256: s1.SHA256})
+	s2 := fx.stageNewer(t, "0.9.17-r02", t0.Add(time.Hour))
+	if s2.SHA256 == s1.SHA256 || d.updates.Load().pathOf(s2) == p1 {
+		t.Fatal("two releases share a staged file")
+	}
+}
+
+func TestRestartRecoversReservation(t *testing.T) {
+	fx := setupUpdates(t, "")
+	in := &upgrade.Installer{Root: fx.root}
+	in.Reserve(upgrade.Operation{Op: "install", SHA256: "aa", Version: "0.9.17-r01"})
+	// The unit is still running: the reservation stays across the restart.
+	fx.d.SetUpdates(UpdateSource{Installer: in, UnitActive: func() bool { return true }, FreeBytes: func(string) (uint64, error) { return 1 << 40, nil }})
+	if in.Reserved() == nil {
+		t.Fatal("cleared while the install unit runs")
+	}
+	// Nothing acting on it any more: cleared at start.
+	fx.d.SetUpdates(UpdateSource{Installer: in, UnitActive: func() bool { return false }, FreeBytes: func(string) (uint64, error) { return 1 << 40, nil }})
+	if in.Reserved() != nil {
+		t.Error("an abandoned reservation survived the restart")
+	}
+	if _, err := fx.d.Commit("steve", "after recovery", 0); err != nil {
+		t.Errorf("commit after recovery: %v", err)
 	}
 }

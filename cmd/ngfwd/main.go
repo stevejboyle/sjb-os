@@ -202,7 +202,10 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 	fwctlBin := ui.fwctl
 	d.SetUpdates(daemon.UpdateSource{
 		Installer: &upgrade.Installer{Root: ui.root},
-		Start:     func(p string) error { return upgrade.StartFwctl(fwctlBin, "apply", p) },
+		Start: func(p, sum, version string) error {
+			return upgrade.StartFwctl(fwctlBin, "apply", "-expect-sha256", sum, "-expect-version", version, p)
+		},
+		UnitActive: upgrade.UnitActive,
 	})
 	go d.RunUpdateChecks(context.Background())
 	// Users and roles: one password per user for SSH, the console and the
@@ -336,6 +339,10 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 				Installer: &upgrade.Installer{Root: ui.root},
 				Fwctl:     ui.fwctl,
 				OS:        osPkgs,
+				Confirming: func() bool {
+					st, err := d.Status()
+					return err == nil && st.ConfirmBy != nil
+				},
 			},
 			Log: log,
 		})

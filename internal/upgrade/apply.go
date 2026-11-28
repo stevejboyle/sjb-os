@@ -160,6 +160,8 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 		return err
 	}
 	defer unlock()
+	// The reservation this install was started under ends with it.
+	defer os.Remove(in.opPath())
 	cur, err := in.CurrentVersion()
 	if err != nil {
 		return err
@@ -233,6 +235,7 @@ func (in *Installer) Rollback() (res RollbackResult, err error) {
 		return res, err
 	}
 	defer unlock()
+	defer os.Remove(in.opPath())
 	st, err := in.loadState()
 	if err != nil {
 		return res, err

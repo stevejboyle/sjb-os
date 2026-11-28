@@ -44,9 +44,9 @@ type Upgrader interface {
 	// Stage verifies an uploaded bundle and keeps it for Start.
 	Stage(r io.Reader) (*upgrade.Manifest, error)
 	// Start applies the staged bundle in the background.
-	Start() error
+	Start(by string) error
 	// Rollback returns to the previous version in the background.
-	Rollback() error
+	Rollback(by string) error
 	// Packages is the OS package and reboot state (nil if unknown).
 	Packages() *ospkg.Status
 }
@@ -942,7 +942,11 @@ func (s *server) upgradeUpload(w http.ResponseWriter, r *http.Request, ss *sessi
 	}
 	m, err := s.o.Upgrader.Stage(http.MaxBytesReader(w, r.Body, upgrade.MaxBundleSize))
 	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
+		code := http.StatusBadRequest
+		if errors.Is(err, upgrade.ErrBusy) {
+			code = http.StatusConflict
+		}
+		fail(w, code, err.Error())
 		return
 	}
 	s.o.Log.Info("upgrade bundle staged", "author", s.author(ss), "version", m.Version)
@@ -957,8 +961,12 @@ func (s *server) upgradeStart(w http.ResponseWriter, r *http.Request, ss *sessio
 		fail(w, http.StatusConflict, errPendingConfirm)
 		return
 	}
-	if err := s.o.Upgrader.Start(); err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
+	if err := s.o.Upgrader.Start(s.author(ss)); err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, upgrade.ErrBusy) {
+			code = http.StatusConflict
+		}
+		fail(w, code, err.Error())
 		return
 	}
 	s.o.Log.Info("upgrade started", "author", s.author(ss))
@@ -973,8 +981,12 @@ func (s *server) upgradeRollback(w http.ResponseWriter, r *http.Request, ss *ses
 		fail(w, http.StatusConflict, errPendingConfirm)
 		return
 	}
-	if err := s.o.Upgrader.Rollback(); err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
+	if err := s.o.Upgrader.Rollback(s.author(ss)); err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, upgrade.ErrBusy) {
+			code = http.StatusConflict
+		}
+		fail(w, code, err.Error())
 		return
 	}
 	s.o.Log.Info("upgrade rollback started", "author", s.author(ss))

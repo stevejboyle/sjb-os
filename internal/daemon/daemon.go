@@ -35,6 +35,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/store"
 	"github.com/stevejboyle/sjb-os/internal/sysname"
 	"github.com/stevejboyle/sjb-os/internal/tags"
+	"github.com/stevejboyle/sjb-os/internal/upgrade"
 )
 
 // ErrInvalid marks errors caused by bad input (HTTP 400), as opposed to
@@ -725,6 +726,15 @@ func (d *Daemon) noteCommit(err error) {
 }
 
 func (d *Daemon) commitLocked(data []byte, author, message string, confirm time.Duration) (*CommitResult, error) {
+	// No commit while an install or rollback is reserved or running: the
+	// upgrade restarts ngfwd and may write the config store itself. (The
+	// automatic rollback of an unconfirmed commit, author "system", still
+	// runs: installs refuse to start while a confirmation is pending.)
+	if author != "system" {
+		if o, busy := d.upgradeBusy(); busy {
+			return nil, fmt.Errorf("%w: %s; commit when it's done", upgrade.ErrBusy, o)
+		}
+	}
 	cfg, err := parse(data)
 	if err != nil {
 		return nil, err

@@ -18,3 +18,9 @@ func StartFwctl(fwctl string, args ...string) error {
 	}
 	return nil
 }
+
+// UnitActive reports whether the sjb-upgrade unit (an install or rollback
+// StartFwctl launched) is still running.
+func UnitActive() bool {
+	return exec.Command("systemctl", "is-active", "--quiet", "sjb-upgrade").Run() == nil
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/netdev"
 	"github.com/stevejboyle/sjb-os/internal/nicaddr"
 	"github.com/stevejboyle/sjb-os/internal/snmp"
+	"github.com/stevejboyle/sjb-os/internal/upgrade"
 )
 
 const maxBody = 1 << 20
@@ -637,6 +638,8 @@ func HTTPStatus(err error) int {
 	switch {
 	case errors.Is(err, accounts.ErrForbidden):
 		return http.StatusForbidden
+	case errors.Is(err, upgrade.ErrBusy):
+		return http.StatusConflict
 	case errors.Is(err, accounts.ErrNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, ErrInvalid), errors.Is(err, accounts.ErrInvalid), errors.Is(err, logs.ErrQuery):

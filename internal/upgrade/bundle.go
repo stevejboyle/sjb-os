@@ -262,6 +262,16 @@ func ReadFile(p string, keys []PublicKey) (*Bundle, error) {
 // every file's hash. It does not check versions; see CheckVersion.
 func Read(r io.Reader, keys []PublicKey) (*Bundle, error) {
 	members, err := readTar(io.LimitReader(r, MaxBundleSize+1), MaxBundleSize)
+	return verifyMembers(members, err, keys)
+}
+
+// readBytes is Read for a bundle already in memory.
+func readBytes(data []byte, keys []PublicKey) (*Bundle, error) {
+	members, err := readTar(bytes.NewReader(data), MaxBundleSize)
+	return verifyMembers(members, err, keys)
+}
+
+func verifyMembers(members map[string][]byte, err error, keys []PublicKey) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}

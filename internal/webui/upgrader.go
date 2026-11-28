@@ -1,6 +1,9 @@
 package webui
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +20,9 @@ type SystemdUpgrader struct {
 	Installer *upgrade.Installer
 	Fwctl     string         // path to fwctl
 	OS        *ospkg.Manager // nil: no OS package state
+	// Confirming reports whether a commit awaits confirmation (nil: never).
+	// Installs and rollbacks are refused while one does.
+	Confirming func() bool
 }
 
 // Packages reports the OS package and reboot state.
@@ -37,8 +43,12 @@ func (u *SystemdUpgrader) staged() string {
 // Status reports the installed version and history.
 func (u *SystemdUpgrader) Status() (upgrade.Status, error) { return u.Installer.Status() }
 
-// Stage saves and verifies an uploaded bundle.
+// Stage saves and verifies an uploaded bundle. Refused while an install or
+// rollback is under way (the upload replaces the staged file).
 func (u *SystemdUpgrader) Stage(r io.Reader) (*upgrade.Manifest, error) {
+	if o, busy := u.Installer.Busy(); busy {
+		return nil, fmt.Errorf("%w: %s", upgrade.ErrBusy, o)
+	}
 	path := u.staged()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -77,16 +87,42 @@ func (u *SystemdUpgrader) Stage(r io.Reader) (*upgrade.Manifest, error) {
 	return &b.Manifest, nil
 }
 
-// Start runs `fwctl upgrade apply` on the staged bundle.
-func (u *SystemdUpgrader) Start() error {
-	if _, err := os.Stat(u.staged()); err != nil {
+// Start installs the uploaded bundle the admin checked: it reserves that
+// exact file (SHA-256 and version) and has fwctl install only it.
+func (u *SystemdUpgrader) Start(by string) error {
+	path := u.staged()
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return fmt.Errorf("no bundle uploaded")
 	}
-	return u.run("apply", u.staged())
+	sum := sha256.Sum256(data)
+	keys, err := u.Installer.Keys()
+	if err != nil {
+		return err
+	}
+	b, err := upgrade.Read(bytes.NewReader(data), keys)
+	if err != nil {
+		return err
+	}
+	op := upgrade.Operation{Op: "upload-install", By: by, SHA256: hex.EncodeToString(sum[:]), Version: b.Manifest.Version, Path: path}
+	if err := u.Installer.Reserve(op); err != nil {
+		return err
+	}
+	if u.Confirming != nil && u.Confirming() {
+		u.Installer.Release(op)
+		return errPendingConfirmation
+	}
+	if err := u.run("apply", "-expect-sha256", op.SHA256, "-expect-version", op.Version, path); err != nil {
+		u.Installer.Release(op)
+		return err
+	}
+	return nil
 }
 
-// Rollback runs `fwctl upgrade rollback`.
-func (u *SystemdUpgrader) Rollback() error {
+var errPendingConfirmation = fmt.Errorf("%w: a commit is waiting for confirmation; confirm it (or let it roll back) first", upgrade.ErrBusy)
+
+// Rollback runs `fwctl upgrade rollback`, reserved like an install.
+func (u *SystemdUpgrader) Rollback(by string) error {
 	st, err := u.Installer.Status()
 	if err != nil {
 		return err
@@ -94,7 +130,19 @@ func (u *SystemdUpgrader) Rollback() error {
 	if st.RollbackTo == "" {
 		return fmt.Errorf("nothing to roll back to")
 	}
-	return u.run("rollback")
+	op := upgrade.Operation{Op: "rollback", By: by, Version: st.RollbackTo}
+	if err := u.Installer.Reserve(op); err != nil {
+		return err
+	}
+	if u.Confirming != nil && u.Confirming() {
+		u.Installer.Release(op)
+		return errPendingConfirmation
+	}
+	if err := u.run("rollback"); err != nil {
+		u.Installer.Release(op)
+		return err
+	}
+	return nil
 }
 
 func (u *SystemdUpgrader) run(args ...string) error {

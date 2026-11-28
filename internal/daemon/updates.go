@@ -34,11 +34,14 @@ import (
 type UpdateSource struct {
 	Installer *upgrade.Installer
 	Client    *http.Client // nil: a default with timeouts
-	// Start runs the install of a staged bundle (fwctl upgrade apply in its
-	// own unit). Tests fake it.
-	Start func(path string) error
+	// Start runs the install of a staged bundle (fwctl upgrade apply
+	// -expect-sha256 -expect-version in its own unit). Tests fake it.
+	Start func(path, sha256, version string) error
 	// FreeBytes reports the space available under dir (nil: statfs).
 	FreeBytes func(dir string) (uint64, error)
+	// UnitActive reports whether an install or rollback ngfwd started (the
+	// sjb-upgrade unit) is still running; nil: never.
+	UnitActive func() bool
 }
 
 // StagedUpdate is a downloaded, verified release waiting to be installed.
@@ -48,6 +51,11 @@ type StagedUpdate struct {
 	SHA256     string    `json:"sha256"`
 	Notes      string    `json:"notes,omitempty"`
 	Downloaded time.Time `json:"downloaded"`
+	URL        string    `json:"url,omitempty"`
+	Signer     string    `json:"signer,omitempty"`
+	// File is the staged bundle's name in incoming/: <sha256>.upgrade, so
+	// a later download never overwrites the bundle an admin authorised.
+	File string `json:"file,omitempty"`
 }
 
 // UpdateCheck is the outcome of the last check, kept across restarts.
@@ -86,7 +94,8 @@ type updatesState struct {
 
 const (
 	updatesCheckFile = "update-check.json"
-	stagedUpdateName = "auto.upgrade"
+	// legacyStagedName is where 0.9.17-r01 staged a download.
+	legacyStagedName = "auto.upgrade"
 	// updateDiskMargin is the space left free beyond a download.
 	updateDiskMargin = 64 << 20
 )
@@ -94,8 +103,42 @@ const (
 func (u *updatesState) dir() string {
 	return filepath.Join(u.src.Installer.Root, upgrade.StateDir)
 }
-func (u *updatesState) bundlePath() string {
-	return filepath.Join(u.dir(), "incoming", stagedUpdateName)
+func (u *updatesState) incoming() string { return filepath.Join(u.dir(), "incoming") }
+
+// stagedPath is where a staged bundle with this SHA-256 lives.
+func (u *updatesState) stagedPath(sum string) string {
+	return filepath.Join(u.incoming(), sum+".upgrade")
+}
+
+// pathOf is the file a staged update is in (legacy name for one staged by
+// 0.9.17-r01).
+func (u *updatesState) pathOf(s *StagedUpdate) string {
+	if s.File == "" {
+		return filepath.Join(u.incoming(), legacyStagedName)
+	}
+	return filepath.Join(u.incoming(), s.File)
+}
+
+// tidy removes staged bundles and partial downloads that are neither the
+// current staged update nor reserved by an install. Callers hold u.mu.
+func (u *updatesState) tidyLocked() {
+	keep := map[string]bool{}
+	if s := u.check.Staged; s != nil {
+		keep[filepath.Base(u.pathOf(s))] = true
+	}
+	if r := u.src.Installer.Reserved(); r != nil && r.Path != "" {
+		keep[filepath.Base(r.Path)] = true
+	}
+	ents, _ := os.ReadDir(u.incoming())
+	for _, e := range ents {
+		n := e.Name()
+		if n == "staged.upgrade" || keep[n] { // staged.upgrade: the web UI's upload
+			continue
+		}
+		if strings.HasSuffix(n, ".upgrade") || strings.HasSuffix(n, ".part") {
+			os.Remove(filepath.Join(u.incoming(), n))
+		}
+	}
 }
 
 // SetUpdates turns on online updates. A staged release the appliance
@@ -105,18 +148,24 @@ func (d *Daemon) SetUpdates(src UpdateSource) {
 	if data, err := os.ReadFile(filepath.Join(u.dir(), updatesCheckFile)); err == nil {
 		json.Unmarshal(data, &u.check)
 	}
+	// An install or rollback reserved before a restart that nothing is
+	// acting on any more is cleared.
+	if o := src.Installer.RecoverReservation(src.UnitActive); o != nil {
+		d.log.Warn("cleared an upgrade reservation nothing was acting on (interrupted before it started, or ngfwd restarted)", "operation", o.String())
+	}
 	if cur, err := src.Installer.CurrentVersion(); err == nil && u.check.Staged != nil && !newer(u.check.Staged.Version, cur) {
 		d.log.Info("removing the staged update: this version or a newer one is installed", "staged", u.check.Staged.Version, "installed", cur)
-		os.Remove(u.bundlePath())
 		u.check.Staged = nil
 		u.save()
 	}
-	if u.check.Staged != nil {
-		if _, err := os.Stat(u.bundlePath()); err != nil {
+	if s := u.check.Staged; s != nil {
+		if sum, err := fileSHA256(u.pathOf(s)); err != nil || sum != s.SHA256 {
+			d.log.Warn("the staged update is missing or changed on disk; it will be downloaded again", "version", s.Version)
 			u.check.Staged = nil
 			u.save()
 		}
 	}
+	u.tidyLocked() // partial downloads and bundles nothing refers to
 	d.updates.Store(u)
 }
 
@@ -178,6 +227,9 @@ func (d *Daemon) CheckUpdates(ctx context.Context) (UpdatesStatus, error) {
 	if u == nil {
 		return UpdatesStatus{}, fmt.Errorf("%w: online updates aren't available here", ErrInvalid)
 	}
+	if o, busy := u.src.Installer.Busy(); busy {
+		return d.Updates(), fmt.Errorf("%w: %s; check again when it's done", upgrade.ErrBusy, o)
+	}
 	u.mu.Lock()
 	if u.checking {
 		u.mu.Unlock()
@@ -204,6 +256,7 @@ func (d *Daemon) CheckUpdates(ctx context.Context) (UpdatesStatus, error) {
 	if serr := u.save(); serr != nil {
 		d.log.Warn("could not save the update check", "err", serr)
 	}
+	u.tidyLocked() // older bundles, unless an install reserved one
 	u.mu.Unlock()
 	return d.Updates(), err
 }
@@ -248,7 +301,6 @@ func (d *Daemon) runUpdateCheck(ctx context.Context, u *updatesState, server str
 	res.Published = ix.Published
 	if !newer(rel.Version, cur) {
 		if res.Staged != nil && !newer(res.Staged.Version, cur) {
-			os.Remove(u.bundlePath())
 			res.Staged = nil
 		}
 		res.Result = fmt.Sprintf("up to date (%s; the server's latest is %s)", cur, rel.Version)
@@ -258,64 +310,76 @@ func (d *Daemon) runUpdateCheck(ctx context.Context, u *updatesState, server str
 		return res, fmt.Errorf("SJB-OS %s is available but can't install here: %w", rel.Version, err)
 	}
 	if s := res.Staged; s != nil && s.Version == rel.Version && s.SHA256 == rel.SHA256 {
-		if _, err := os.Stat(u.bundlePath()); err == nil {
+		if sum, err := fileSHA256(u.pathOf(s)); err == nil && sum == s.SHA256 {
 			res.Result = fmt.Sprintf("SJB-OS %s is downloaded and ready to install", rel.Version)
 			return res, nil
 		}
 	}
-	if err := d.downloadUpdate(ctx, u, client, rel, keys); err != nil {
+	bundleSigner, err := d.downloadUpdate(ctx, u, client, rel, keys)
+	if err != nil {
 		return res, err
 	}
-	res.Staged = &StagedUpdate{Version: rel.Version, Size: rel.Size, SHA256: rel.SHA256, Notes: rel.Notes, Downloaded: d.Now().UTC()}
-	res.Result = fmt.Sprintf("downloaded SJB-OS %s (signed by %s); ready to install", rel.Version, signer)
+	res.Staged = &StagedUpdate{Version: rel.Version, Size: rel.Size, SHA256: rel.SHA256, Notes: rel.Notes, Downloaded: d.Now().UTC(),
+		URL: rel.URL, Signer: bundleSigner, File: rel.SHA256 + ".upgrade"}
+	res.Result = fmt.Sprintf("downloaded SJB-OS %s (index signed by %s); ready to install", rel.Version, signer)
 	return res, nil
 }
 
-// downloadUpdate fetches rel's bundle to a .part file, checks its size,
-// SHA-256 and signature, then puts it in place of any staged bundle.
-func (d *Daemon) downloadUpdate(ctx context.Context, u *updatesState, client *http.Client, rel upgrade.Release, keys []upgrade.PublicKey) error {
-	dir := filepath.Dir(u.bundlePath())
+// downloadUpdate fetches rel's bundle to <sha256>.part, checks its size,
+// SHA-256 and signature, then renames it to <sha256>.upgrade. Whatever was
+// staged before stays untouched until the caller records the new one, and
+// a failure removes the partial file. It returns the bundle's signer.
+func (d *Daemon) downloadUpdate(ctx context.Context, u *updatesState, client *http.Client, rel upgrade.Release, keys []upgrade.PublicKey) (string, error) {
+	dir := u.incoming()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return "", err
 	}
-	part := u.bundlePath() + ".part"
-	os.Remove(part)
 	free := u.src.FreeBytes
 	if free == nil {
 		free = statfsFree
 	}
-	// The space a staged bundle holds is freed when this one replaces it.
-	var reclaim uint64
-	if fi, err := os.Stat(u.bundlePath()); err == nil {
-		reclaim = uint64(fi.Size())
+	// Only space that is free now counts: a bundle already staged stays on
+	// disk until the new one is verified. (Verification reads the bundle
+	// into memory, so it needs no disk of its own.)
+	need := uint64(rel.Size) + updateDiskMargin
+	avail, err := free(dir)
+	if err != nil {
+		return "", fmt.Errorf("can't tell how much disk space is free for SJB-OS %s: %w", rel.Version, err)
 	}
-	if avail, err := free(dir); err == nil && avail+reclaim < uint64(rel.Size)+updateDiskMargin {
-		return fmt.Errorf("not enough disk space for SJB-OS %s: %d MB needed, %d MB free", rel.Version, (uint64(rel.Size)+updateDiskMargin)>>20, (avail+reclaim)>>20)
+	if avail < need {
+		return "", fmt.Errorf("not enough disk space for SJB-OS %s: %d MB needed (the bundle and a %d MB margin), %d MB free", rel.Version, need>>20, updateDiskMargin>>20, avail>>20)
 	}
+	part := filepath.Join(dir, rel.SHA256+".part")
+	os.Remove(part)
+	fail := func(e error) (string, error) { os.Remove(part); return "", e }
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.URL, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("User-Agent", "SJB-OS/"+d.version)
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", rel.Version, err)
+		return "", fmt.Errorf("download %s: %w", rel.Version, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: %s", rel.Version, resp.Status)
+		return "", fmt.Errorf("download %s: %s", rel.Version, resp.Status)
 	}
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, rel.Size+1))
+	if err == nil {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	fail := func(e error) error { os.Remove(part); return e }
 	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		return fail(fmt.Errorf("download %s: the disk filled up; the partial download was removed", rel.Version))
 	case err != nil:
 		return fail(fmt.Errorf("download %s: %w", rel.Version, err))
 	case n != rel.Size:
@@ -330,10 +394,10 @@ func (d *Daemon) downloadUpdate(ctx context.Context, u *updatesState, client *ht
 	if b.Manifest.Version != rel.Version {
 		return fail(fmt.Errorf("download %s: the bundle is SJB-OS %s", rel.Version, b.Manifest.Version))
 	}
-	if err := os.Rename(part, u.bundlePath()); err != nil {
+	if err := os.Rename(part, u.stagedPath(rel.SHA256)); err != nil {
 		return fail(err)
 	}
-	return nil
+	return b.KeyName, nil
 }
 
 func statfsFree(dir string) (uint64, error) {
@@ -369,18 +433,16 @@ func updateGet(ctx context.Context, client *http.Client, url string, limit int64
 	return data, nil
 }
 
-// InstallUpdate starts installing the staged release. It is refused while
-// a commit awaits confirmation, during a check, or with nothing staged.
+// InstallUpdate installs the staged release an admin chose. It reserves
+// that exact bundle (its SHA-256 and version) before anything else, so no
+// commit, other install or rollback starts meanwhile and no update check
+// removes it; fwctl then installs only a file with that hash and version,
+// re-verifying its signature from the bytes it installs. Refused while a
+// commit awaits confirmation, during a check, or with nothing staged.
 func (d *Daemon) InstallUpdate(c accounts.Caller) (UpdatesStatus, error) {
 	u := d.updates.Load()
 	if u == nil {
 		return UpdatesStatus{}, fmt.Errorf("%w: online updates aren't available here", ErrInvalid)
-	}
-	d.mu.Lock()
-	confirming := d.pending != nil
-	d.mu.Unlock()
-	if confirming {
-		return d.Updates(), fmt.Errorf("%w: a commit is waiting for confirmation; confirm it (or let it roll back) first", ErrInvalid)
 	}
 	u.mu.Lock()
 	staged, checking := u.check.Staged, u.checking
@@ -398,19 +460,35 @@ func (d *Daemon) InstallUpdate(c accounts.Caller) (UpdatesStatus, error) {
 	if !newer(staged.Version, cur) {
 		return d.Updates(), fmt.Errorf("%w: SJB-OS %s is already installed", ErrInvalid, cur)
 	}
-	if st, err := u.src.Installer.Status(); err == nil && st.InProgress {
-		return d.Updates(), fmt.Errorf("%w: an upgrade is already in progress", ErrInvalid)
+	path := u.pathOf(staged)
+	op := upgrade.Operation{Op: "install", By: c.Author(), SHA256: staged.SHA256, Version: staged.Version, Path: path}
+	// 1. Reserve: from here commits, other installs and rollbacks refuse.
+	if err := u.src.Installer.Reserve(op); err != nil {
+		return d.Updates(), err
 	}
-	// The file may have changed since it was checked: check it again (fwctl
-	// verifies the signature once more before installing anything).
-	if sum, err := fileSHA256(u.bundlePath()); err != nil || sum != staged.SHA256 {
+	release := func() { u.src.Installer.Release(op) }
+	// 2. No commit may be waiting for confirmation (a commit that got in
+	// before the reservation has finished: it held d.mu).
+	d.mu.Lock()
+	confirming := d.pending != nil
+	d.mu.Unlock()
+	if confirming {
+		release()
+		return d.Updates(), fmt.Errorf("%w: a commit is waiting for confirmation; confirm it (or let it roll back) first", ErrInvalid)
+	}
+	// 3. The file is still the authorised artifact (fwctl checks it again,
+	// signature included, from the bytes it installs).
+	if sum, err := fileSHA256(path); err != nil || sum != staged.SHA256 {
+		release()
 		return d.Updates(), fmt.Errorf("%w: the downloaded bundle changed or is missing; run an update check again", ErrInvalid)
 	}
-	d.log.Warn("SJB-OS upgrade started from the online update", "by", c.Author(), "from", cur, "to", staged.Version)
 	if u.src.Start == nil {
+		release()
 		return d.Updates(), errors.New("no installer")
 	}
-	if err := u.src.Start(u.bundlePath()); err != nil {
+	d.log.Warn("SJB-OS upgrade started from the online update", "by", c.Author(), "from", cur, "to", staged.Version, "sha256", staged.SHA256)
+	if err := u.src.Start(path, staged.SHA256, staged.Version); err != nil {
+		release()
 		return d.Updates(), err
 	}
 	return d.Updates(), nil
@@ -513,4 +591,14 @@ func (d *Daemon) updatesMetrics() *metrics.Updates {
 		m.CheckAgeSeconds = &a
 	}
 	return m
+}
+
+// upgradeBusy reports an install or rollback reserved or running (never
+// without online updates set up).
+func (d *Daemon) upgradeBusy() (*upgrade.Operation, bool) {
+	u := d.updates.Load()
+	if u == nil || u.src.Installer == nil {
+		return nil, false
+	}
+	return u.src.Installer.Busy()
 }

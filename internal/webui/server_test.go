@@ -47,8 +47,8 @@ func (f *fakeUpgrader) Stage(r io.Reader) (*upgrade.Manifest, error) {
 	f.staged = string(b)
 	return &upgrade.Manifest{Version: "0.3.1", Files: []upgrade.File{{Path: "usr/local/sbin/ngfwd"}}}, nil
 }
-func (f *fakeUpgrader) Start() error    { return nil }
-func (f *fakeUpgrader) Rollback() error { return nil }
+func (f *fakeUpgrader) Start(string) error    { return nil }
+func (f *fakeUpgrader) Rollback(string) error { return nil }
 func (f *fakeUpgrader) Packages() *ospkg.Status {
 	return &ospkg.Status{State: ospkg.StateOK, RebootRequired: true, RebootReasons: []string{"kernel 6.12.118"}}
 }

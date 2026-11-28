@@ -92,12 +92,23 @@ func upgradeCmd(args []string) error {
 	case "apply":
 		fl := flag.NewFlagSet("upgrade apply", flag.ExitOnError)
 		reinstall := fl.Bool("reinstall", false, "apply even if this version is already installed")
+		wantSHA := fl.String("expect-sha256", "", "install only if the file has this SHA-256 (set by ngfwd for the bundle an admin authorised)")
+		wantVersion := fl.String("expect-version", "", "install only if the bundle is this version")
 		fl.Parse(args[1:])
 		if fl.NArg() != 1 {
-			return fmt.Errorf("usage: upgrade apply [-reinstall] FILE")
+			return fmt.Errorf("usage: upgrade apply [-reinstall] [-expect-sha256 S -expect-version V] FILE")
 		}
-		b, err := readBundle(in, fl.Arg(0))
+		// An install ngfwd started carries the reservation's artifact; one
+		// started by hand must not cut in on someone else's reservation.
+		if r := in.Reserved(); r != nil && (*wantSHA == "" || r.SHA256 != *wantSHA) {
+			return fmt.Errorf("%w: %s is reserved; wait for it, or clear it with `fwctl upgrade release` if nothing is running", upgrade.ErrBusy, r)
+		}
+		b, err := in.ReadExpected(fl.Arg(0), *wantSHA, *wantVersion)
 		if err != nil {
+			// The authorised artifact is gone or changed: end its reservation.
+			if r := in.Reserved(); r != nil && *wantSHA != "" && r.SHA256 == *wantSHA {
+				in.Release(*r)
+			}
 			return err
 		}
 		if err := noPendingCommit(); err != nil {
@@ -112,7 +123,17 @@ func upgradeCmd(args []string) error {
 		fmt.Printf("SJB-OS %s is running. Fresh paint on the gatehouse, same guard.\n", b.Manifest.Version)
 		fmt.Println("OS packages install in the background: see `fwctl upgrade status` (a new kernel needs a reboot)")
 		return nil
+	case "release":
+		if o := in.RecoverReservation(upgrade.UnitActive); o != nil {
+			fmt.Printf("cleared the reservation: %s\n", o)
+		} else {
+			fmt.Println("nothing to clear (no reservation, or an operation is running)")
+		}
+		return nil
 	case "rollback":
+		if r := in.Reserved(); r != nil && r.Op != "rollback" {
+			return fmt.Errorf("%w: %s is reserved; wait for it", upgrade.ErrBusy, r)
+		}
 		if err := noPendingCommit(); err != nil {
 			return err
 		}
@@ -136,7 +157,7 @@ func upgradeCmd(args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: upgrade status|verify FILE|apply FILE|rollback")
+	return fmt.Errorf("usage: upgrade status|verify FILE|apply FILE|rollback|release")
 }
 
 func readBundle(in *upgrade.Installer, path string) (*upgrade.Bundle, error) {
