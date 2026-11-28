@@ -407,6 +407,9 @@ func New(d *daemon.Daemon, o Options) http.Handler {
 	mux.HandleFunc("POST /ui/api/upgrade/start", s.auth(accounts.NeedChange(accounts.Upgrades), s.upgradeStart))
 	mux.HandleFunc("POST /ui/api/upgrade/rollback", s.auth(accounts.NeedChange(accounts.Upgrades), s.upgradeRollback))
 	mux.HandleFunc("POST /ui/api/reboot", s.auth(accounts.NeedChange(accounts.Upgrades), s.reboot))
+	mux.HandleFunc("GET /ui/api/time", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
+		reply(w, s.d.Time(), nil)
+	}))
 	mux.HandleFunc("GET /ui/api/updates", s.auth(accounts.NeedView(accounts.Upgrades), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
 		reply(w, s.d.Updates(), nil)
 	}))
@@ -601,6 +604,9 @@ func (s *server) status(w http.ResponseWriter, r *http.Request, _ *session, _ st
 		}
 	}
 	out["update_ready"] = s.d.Updates().UpdateReady
+	if t := s.d.Time(); t.Available {
+		out["clock"] = map[string]any{"available": true, "synchronized": t.Synced, "server": t.Server}
+	}
 	host, _ := os.Hostname()
 	out["hostname"] = host
 	counts := map[string]int{}

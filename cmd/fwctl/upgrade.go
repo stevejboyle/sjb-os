@@ -123,6 +123,16 @@ func upgradeCmd(args []string) error {
 		fmt.Printf("SJB-OS %s is running. Fresh paint on the gatehouse, same guard.\n", b.Manifest.Version)
 		fmt.Println("OS packages install in the background: see `fwctl upgrade status` (a new kernel needs a reboot)")
 		return nil
+	case "reset-trust":
+		// The online update's replay state: clearing it means the next
+		// index is accepted on its own merits (signature, expiry), with no
+		// memory of what came before. Only for a damaged state file.
+		p := filepath.Join(in.Root, upgrade.StateDir, "update-trust.json")
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		fmt.Println("cleared the release index replay state; the next update check starts it again")
+		return nil
 	case "release":
 		if o := in.RecoverReservation(upgrade.UnitActive); o != nil {
 			fmt.Printf("cleared the reservation: %s\n", o)
@@ -157,7 +167,7 @@ func upgradeCmd(args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: upgrade status|verify FILE|apply FILE|rollback|release")
+	return fmt.Errorf("usage: upgrade status|verify FILE|apply FILE|rollback|release|reset-trust")
 }
 
 func readBundle(in *upgrade.Installer, path string) (*upgrade.Bundle, error) {

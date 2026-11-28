@@ -208,6 +208,9 @@ type System struct {
 	// UpdateServer is the update server's https URL; unset means
 	// DefaultUpdateServer.
 	UpdateServer string `yaml:"update_server,omitempty" json:"update_server"`
+	// NTPServers are the time servers the appliance syncs its clock with
+	// (names or IPv4 addresses); none: Debian's pool.
+	NTPServers []string `yaml:"ntp_servers,omitempty" json:"ntp_servers"`
 	// IPSDisabledSignatures are signature IDs left out of the IPS rules
 	// (false positives).
 	IPSDisabledSignatures []string `yaml:"ips_disabled_signatures,omitempty" json:"ips_disabled_signatures"`

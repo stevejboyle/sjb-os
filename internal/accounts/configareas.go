@@ -47,6 +47,7 @@ var systemFieldArea = map[string]Area{
 	"IPS":                         IPS,
 	"IPSDisabledSignatures":       IPS,
 	"GeoIPAutoUpdate":             IPS,
+	"NTPServers":                  Network,
 	"UpdateCheck":                 Upgrades,
 	"UpdateServer":                Upgrades,
 	"Decryption":                  Decryption,

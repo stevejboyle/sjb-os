@@ -42,6 +42,9 @@ type UpdateSource struct {
 	// UnitActive reports whether an install or rollback ngfwd started (the
 	// sjb-upgrade unit) is still running; nil: never.
 	UnitActive func() bool
+	// ClockSynced reports whether the system clock is synchronized (and
+	// why not); nil: assume it is (tests, development).
+	ClockSynced func() (bool, string)
 }
 
 // StagedUpdate is a downloaded, verified release waiting to be installed.
@@ -279,22 +282,43 @@ func (d *Daemon) runUpdateCheck(ctx context.Context, u *updatesState, server str
 		client = &http.Client{Timeout: 30 * time.Minute}
 	}
 	base := strings.TrimRight(server, "/") + "/"
-	data, err := updateGet(ctx, client, base+upgrade.IndexPath, upgrade.MaxIndexSize, d.version)
+	// Freshness needs a clock to judge it by.
+	if u.src.ClockSynced != nil {
+		if ok, why := u.src.ClockSynced(); !ok {
+			return res, fmt.Errorf("the clock isn't synchronized (%s), so the release index's freshness can't be checked; nothing was downloaded. See show system time", why)
+		}
+	}
+	// The replay state must be readable before anything is accepted.
+	trust, err := u.loadTrust()
 	if err != nil {
 		return res, err
 	}
-	sig, err := updateGet(ctx, client, base+upgrade.IndexSigPath, 4<<10, d.version)
+	data, err := updateGet(ctx, client, base+upgrade.IndexV2Path, upgrade.MaxIndexSize, d.version)
 	if err != nil {
 		return res, err
 	}
-	ix, signer, err := upgrade.VerifyIndex(data, sig, keys)
+	sig, err := updateGet(ctx, client, base+upgrade.IndexV2SigPath, 4<<10, d.version)
 	if err != nil {
 		return res, err
 	}
-	// A server switch starts the replay watermark again: another server
-	// keeps its own publish times.
-	if prev.Server == server && ix.Published.Before(prev.Published) {
-		return res, fmt.Errorf("release index: published %s, older than the %s one already seen; refusing it", ix.Published.Format(time.RFC3339), prev.Published.Format(time.RFC3339))
+	ix, key, err := upgrade.VerifyIndexKey(data, sig, keys)
+	if err != nil {
+		return res, err
+	}
+	signer := key.Name
+	// Freshness and replay: the watermark is per server and signing key,
+	// kept apart from the check result, and only a verified, fresh index
+	// moves it.
+	tk := trustKey(server, key)
+	next, err := upgrade.CheckFresh(ix, data, trust[tk], d.Now())
+	if err != nil {
+		return res, err
+	}
+	if next != trust[tk] {
+		trust[tk] = next
+		if err := u.saveTrust(trust); err != nil {
+			return res, fmt.Errorf("saving the release index's replay state: %w", err)
+		}
 	}
 	rel := ix.Latest
 	res.Latest = &rel
@@ -601,4 +625,55 @@ func (d *Daemon) upgradeBusy() (*upgrade.Operation, bool) {
 		return nil, false
 	}
 	return u.src.Installer.Busy()
+}
+
+// The replay state: the last v2 index accepted per server and signing
+// key, in its own file so a failed check never moves or resets it.
+const updatesTrustFile = "update-trust.json"
+
+func trustKey(server string, k upgrade.PublicKey) string {
+	return strings.TrimRight(server, "/") + " " + upgrade.KeyFingerprint(k)
+}
+
+// loadTrust reads the replay state. A missing file is a first check; a
+// damaged one is an error (never silently a fresh start, which would
+// accept any old index again): root clears it with fwctl upgrade
+// reset-trust.
+func (u *updatesState) loadTrust() (map[string]upgrade.IndexState, error) {
+	t := map[string]upgrade.IndexState{}
+	b, err := os.ReadFile(filepath.Join(u.dir(), updatesTrustFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return t, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the release index's replay state: %w", err)
+	}
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, fmt.Errorf("the release index's replay state (%s) is damaged (%v): no index is accepted until root clears it with `fwctl upgrade reset-trust`", filepath.Join(u.dir(), updatesTrustFile), err)
+	}
+	return t, nil
+}
+
+func (u *updatesState) saveTrust(t map[string]upgrade.IndexState) error {
+	data, _ := json.MarshalIndent(t, "", "  ")
+	if err := os.MkdirAll(u.dir(), 0o755); err != nil {
+		return err
+	}
+	tmp := filepath.Join(u.dir(), "."+updatesTrustFile)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if serr := f.Sync(); err == nil {
+		err = serr
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(u.dir(), updatesTrustFile))
 }

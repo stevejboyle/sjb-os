@@ -1621,6 +1621,11 @@ s.serve_forever()
 EOF
 		nohup python3 /root/upd/serve.py >/root/upd/serve.log 2>&1 &'
 	for _ in $(seq 30); do [[ $(root_run systemctl is-active ngfwd) == active ]] && cli_run show status >/dev/null 2>&1 && break; sleep 2; done
+	# Index expiry needs a synchronized clock (systemd-timesyncd, Debian's
+	# pool over the outside link).
+	for _ in $(seq 60); do [[ $(root_run timedatectl show -p NTPSynchronized --value) == yes ]] && break; sleep 2; done
+	tm=$(cli_run show system time)
+	[[ $tm == *"synchronized: yes"* ]] && pass "show system time: the clock is synchronized by NTP ($(grep -o 'with .*' <<<"$tm" | head -1))" || fail "clock not synchronized: $tm"
 	script=$'configure\nset system update-server https://127.0.0.1:18443\ncommit -m "boot test: update server"\nexit\nexit\n'
 	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	su=$(cli_run show system updates)
@@ -1644,12 +1649,12 @@ EOF
 			pass "Prometheus: sjbos_update_available 1, the last check ok, its age" || fail "update metrics: $mu"
 	fi
 	# A tampered index is refused; what is downloaded stays.
-	root_run 'cp /root/upd/srv/v1/stable.json /root/upd/stable.good; sed -i "s/\"schema\": 1/\"schema\":  1/" /root/upd/srv/v1/stable.json'
+	root_run 'cp /root/upd/srv/v2/stable.json /root/upd/stable.good; sed -i "s/\"schema\": 2/\"schema\":  2/" /root/upd/srv/v2/stable.json'
 	bad=$(cli_run request system upgrade check 2>&1)
 	su=$(cli_run show system updates)
 	[[ $bad == *"signature does not match"* && $su == *"downloaded:    SJB-OS $V3"* ]] &&
 		pass "a tampered release index is refused; the downloaded release stays" || fail "tampered index: ${bad: -300} / $su"
-	root_run 'cp /root/upd/stable.good /root/upd/srv/v1/stable.json'
+	root_run 'cp /root/upd/stable.good /root/upd/srv/v2/stable.json'
 	script=$'configure\nset system update-check off\ncommit -m "boot test: update check off"\nexit\nexit\n'
 	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	su=$(cli_run show system updates)

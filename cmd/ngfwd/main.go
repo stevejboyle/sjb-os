@@ -46,6 +46,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/store"
 	"github.com/stevejboyle/sjb-os/internal/sysname"
 	"github.com/stevejboyle/sjb-os/internal/tags"
+	"github.com/stevejboyle/sjb-os/internal/timesync"
 	"github.com/stevejboyle/sjb-os/internal/upgrade"
 	"github.com/stevejboyle/sjb-os/internal/webui"
 )
@@ -74,6 +75,7 @@ func main() {
 	flag.StringVar(&snmpdPath, "snmpd", "/usr/sbin/snmpd", "path to snmpd, the SNMP agent (empty: don't manage SNMP, for development)")
 	flag.StringVar(&snmpCreds, "snmp-credentials", snmp.CredentialsPath, "SNMP credentials file (v3 users, v2c communities)")
 	flag.StringVar(&ipPath, "ip", "ip", "path to the ip binary for static routes (empty: don't manage routes, for development)")
+	flag.StringVar(&timesyncdDir, "timesyncd-dir", "", "apply system.ntp_servers as a systemd-timesyncd drop-in in this directory, and require a synchronized clock for online update checks (the appliance passes /etc/systemd/timesyncd.conf.d; empty: leave time alone)")
 	flag.StringVar(&hostnameDir, "hostname-dir", "", "apply system.hostname to the system: the hostname and hosts files in this directory, and the live hostname (the appliance passes /etc; empty: leave the hostname alone)")
 	bootstrap := flag.String("bootstrap", "", "config file to commit as revision 1 if nothing has been committed yet")
 	uiListen := flag.String("ui-listen", "", "address for the web UI, e.g. :443 (disabled if empty; needs -tls-cert)")
@@ -129,6 +131,12 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 	}
 	if hostnameDir != "" {
 		d.SetHostname(&sysname.Host{Etc: hostnameDir, Get: os.Hostname, Set: setHostname})
+	}
+	var clockSynced func() (bool, string)
+	if timesyncdDir != "" {
+		ts := &timesync.Timesyncd{Dir: timesyncdDir}
+		d.SetTimeSync(ts, ts.Read)
+		clockSynced = timesync.Synced
 	}
 	if frrDir != "" {
 		d.SetFRR(frr.Exec{Dir: frrDir, Vtysh: vtyshPath})
@@ -205,7 +213,8 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 		Start: func(p, sum, version string) error {
 			return upgrade.StartFwctl(fwctlBin, "apply", "-expect-sha256", sum, "-expect-version", version, p)
 		},
-		UnitActive: upgrade.UnitActive,
+		UnitActive:  upgrade.UnitActive,
+		ClockSynced: clockSynced,
 	})
 	go d.RunUpdateChecks(context.Background())
 	// Users and roles: one password per user for SSH, the console and the
@@ -410,7 +419,7 @@ var ipPath string
 
 // hostnameDir is where the hostname and hosts files are (/etc on the
 // appliance); empty leaves the hostname alone.
-var hostnameDir string
+var hostnameDir, timesyncdDir string
 
 // frrDir is FRR's config directory (set by -frr); vtyshPath its shell.
 var frrDir, vtyshPath string

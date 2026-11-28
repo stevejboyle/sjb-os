@@ -72,7 +72,7 @@ in_root apt-get install -y -qq --no-install-recommends \
 # what the config uses (snmpd only with its config file, which ngfwd
 # writes); Debian's own Suricata unit must never run (sjb-ips does).
 in_root systemctl mask -q suricata.service
-in_root apt-get install -y -qq --no-install-recommends frr frr-pythontools kea-dhcp4-server suricata snmpd >/dev/null
+in_root apt-get install -y -qq --no-install-recommends frr frr-pythontools kea-dhcp4-server suricata snmpd systemd-timesyncd >/dev/null
 # snmpd's package config (localhost, community public) is never used: ngfwd
 # writes its own when SNMP is on, and the unit needs the file to start.
 rm -f "$MNT/etc/snmp/snmpd.conf"

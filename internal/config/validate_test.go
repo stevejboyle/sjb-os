@@ -442,6 +442,10 @@ func TestCountries(t *testing.T) {
 		}, `group "g" has countries in it`},
 		{"bad auto-update", func(c *Config) { c.System.GeoIPAutoUpdate = "daily" }, "geoip_auto_update"},
 		{"bad update-check", func(c *Config) { c.System.UpdateCheck = "daily" }, "update_check"},
+		{"bad NTP server", func(c *Config) { c.System.NTPServers = []string{"not a host"} }, "ntp_servers[0]"},
+		{"too many NTP servers", func(c *Config) {
+			c.System.NTPServers = []string{"a.b", "a.b", "a.b", "a.b", "a.b", "a.b", "a.b", "a.b", "a.b"}
+		}, "at most 8"},
 		{"http update server", func(c *Config) { c.System.UpdateServer = "http://updates.example.com" }, "must be an https URL"},
 		{"update server without host", func(c *Config) { c.System.UpdateServer = "https:///x" }, "must name a host"},
 		{"update server with user", func(c *Config) { c.System.UpdateServer = "https://u:p@updates.example.com" }, "user name"},

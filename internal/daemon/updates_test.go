@@ -29,6 +29,24 @@ type updateServer struct {
 	mu    sync.Mutex
 	files map[string][]byte
 	gets  int
+	seq   uint64 // the last v2 sequence published
+}
+
+// snapshot and restore copy what the server serves.
+func (s *updateServer) snapshot() map[string][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string][]byte{}
+	for k, v := range s.files {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *updateServer) restore(files map[string][]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files = files
 }
 
 func newUpdateServer(t *testing.T, key ed25519.PrivateKey) *updateServer {
@@ -66,7 +84,12 @@ func (s *updateServer) publish(version string, bundle []byte, when time.Time, mo
 	s.t.Helper()
 	sum := sha256.Sum256(bundle)
 	path := "/releases/sjb-os-" + version + ".upgrade"
-	ix := &upgrade.Index{Schema: upgrade.IndexSchema, Channel: upgrade.IndexChannel, Published: when,
+	s.mu.Lock()
+	s.seq++
+	seq := s.seq
+	s.mu.Unlock()
+	ix := &upgrade.Index{Schema: upgrade.IndexSchemaV2, Channel: upgrade.IndexChannel, Published: when,
+		Sequence: seq, Expires: when.Add(upgrade.IndexLifetime),
 		Latest: upgrade.Release{Version: version, URL: s.srv.URL + path, Size: int64(len(bundle)), SHA256: hex.EncodeToString(sum[:])}}
 	if mod != nil {
 		mod(ix)
@@ -78,8 +101,8 @@ func (s *updateServer) publish(version string, bundle []byte, when time.Time, mo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.files[path] = bundle
-	s.files["/"+upgrade.IndexPath] = data
-	s.files["/"+upgrade.IndexSigPath] = upgrade.SignIndex(data, s.key)
+	s.files["/"+upgrade.IndexV2Path] = data
+	s.files["/"+upgrade.IndexV2SigPath] = upgrade.SignIndex(data, s.key)
 }
 
 type updatesFixture struct {
@@ -104,6 +127,7 @@ func setupUpdates(t *testing.T, extra string) *updatesFixture {
 	os.MkdirAll(kd, 0o755)
 	os.WriteFile(filepath.Join(kd, "test.pub"), []byte(upgrade.FormatPublicKey(pub, "test-release")), 0o644)
 	d, _ := setup(t)
+	d.Now = func() time.Time { return t0.Add(time.Hour) } // indexes are published at t0 on
 	fx.d = d
 	cfg := strings.Replace(string(lab(t)), "system:\n  hostname: fw-lab\n", "system:\n  hostname: fw-lab\n  update_server: "+fx.srv.srv.URL+"\n"+extra, 1)
 	if err := d.SetCandidate([]byte(cfg)); err != nil {
@@ -252,16 +276,18 @@ func TestUpdateCheckReplayAndReplace(t *testing.T) {
 	if _, err := d.CheckUpdates(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	old := fx.srv.snapshot() // the first index, as served
 	// A newer release replaces the staged one.
 	fx.srv.publish("0.9.17-r02", testBundle(t, fx.key, "0.9.17-r02"), t0.Add(time.Hour), nil)
 	st, err := d.CheckUpdates(context.Background())
 	if err != nil || st.Staged == nil || st.Staged.Version != "0.9.17-r02" {
 		t.Fatalf("replace: %+v %v", st, err)
 	}
-	// An older index (a replay) is refused, and what is staged stays.
-	fx.srv.publish("0.9.17-r01", testBundle(t, fx.key, "0.9.17-r01"), t0, nil)
+	// The first index served again (a replay: valid signature, not
+	// expired, lower sequence) is refused, and what is staged stays.
+	fx.srv.restore(old)
 	st, err = d.CheckUpdates(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "older") {
+	if err == nil || !strings.Contains(err.Error(), "older than") {
 		t.Fatalf("replay: %v", err)
 	}
 	if st.Staged == nil || st.Staged.Version != "0.9.17-r02" || !st.UpdateReady {
@@ -484,5 +510,100 @@ func TestRestartRecoversReservation(t *testing.T) {
 	}
 	if _, err := fx.d.Commit("steve", "after recovery", 0); err != nil {
 		t.Errorf("commit after recovery: %v", err)
+	}
+}
+
+// The replay watermark: per server, durable across restarts, untouched by
+// failed checks, and never silently reset.
+func TestUpdateTrustState(t *testing.T) {
+	fx := setupUpdates(t, "")
+	d := fx.d
+	fx.srv.publish("0.9.16-r01", testBundle(t, fx.key, "0.9.16-r01"), t0, nil)
+	if _, err := d.CheckUpdates(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first := fx.srv.snapshot() // sequence 1
+	fx.srv.publish("0.9.16-r01", testBundle(t, fx.key, "0.9.16-r01"), t0, nil)
+	if _, err := d.CheckUpdates(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restart keeps the watermark: sequence 1 is still a replay.
+	fx.setUpdates()
+	fx.srv.restore(first)
+	if _, err := d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "older than 2") {
+		t.Fatalf("replay after a restart: %v", err)
+	}
+
+	// Another server keeps its own watermark: its sequence 1 is fine, and
+	// switching back still remembers the first server's 2.
+	other := newUpdateServer(t, fx.key)
+	other.publish("0.9.16-r01", testBundle(t, fx.key, "0.9.16-r01"), t0, nil)
+	setServer := func(url string) {
+		cfg := strings.Replace(string(lab(t)), "system:\n  hostname: fw-lab\n", "system:\n  hostname: fw-lab\n  update_server: "+url+"\n", 1)
+		d.SetCandidate([]byte(cfg))
+		if _, err := d.Commit("steve", "server", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.updates.Load().src.Client = other.srv.Client()
+	setServer(other.srv.URL)
+	if _, err := d.CheckUpdates(context.Background()); err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	// A failed check against the new server moves nothing.
+	other.restore(map[string][]byte{})
+	if _, err := d.CheckUpdates(context.Background()); err == nil {
+		t.Fatal("check against an empty server passed")
+	}
+	d.updates.Load().src.Client = fx.srv.srv.Client()
+	setServer(fx.srv.srv.URL)
+	if _, err := d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "older than 2") {
+		t.Errorf("back on the first server, its watermark was lost: %v", err)
+	}
+
+	// A damaged state file: every check refuses, nothing is reset.
+	p := filepath.Join(fx.root, upgrade.StateDir, updatesTrustFile)
+	os.WriteFile(p, []byte("{nope"), 0o600)
+	fx.srv.publish("0.9.16-r01", testBundle(t, fx.key, "0.9.16-r01"), t0, nil)
+	if _, err := d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "reset-trust") {
+		t.Errorf("damaged replay state: %v", err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "{nope" {
+		t.Error("the damaged state was overwritten")
+	}
+}
+
+func TestUpdateCheckNeedsSynchronizedClock(t *testing.T) {
+	fx := setupUpdates(t, "")
+	fx.d.updates.Load().src.ClockSynced = func() (bool, string) { return false, "no NTP server answered" }
+	fx.srv.publish("0.9.17-r01", testBundle(t, fx.key, "0.9.17-r01"), t0, nil)
+	st, err := fx.d.CheckUpdates(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "clock isn't synchronized") || st.Staged != nil {
+		t.Errorf("unsynchronized clock: %v %+v", err, st.Staged)
+	}
+	fx.srv.mu.Lock()
+	gets := fx.srv.gets
+	fx.srv.mu.Unlock()
+	if gets != 0 {
+		t.Errorf("%d requests with an unsynchronized clock", gets)
+	}
+	// The appliance's clock wrong in the other direction: the index looks
+	// expired, and nothing is accepted.
+	fx.d.updates.Load().src.ClockSynced = nil
+	fx.d.Now = func() time.Time { return t0.Add(upgrade.IndexLifetime + time.Hour) }
+	if _, err := fx.d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Errorf("expired by the clock: %v", err)
+	}
+}
+
+// A schema 1 index (what 0.9.17-r01 reads) served at v2 is refused.
+func TestUpdateCheckRefusesLegacyIndex(t *testing.T) {
+	fx := setupUpdates(t, "")
+	fx.srv.publish("0.9.17-r01", testBundle(t, fx.key, "0.9.17-r01"), t0, func(ix *upgrade.Index) {
+		ix.Schema, ix.Sequence, ix.Expires = upgrade.IndexSchema, 0, time.Time{}
+	})
+	if _, err := fx.d.CheckUpdates(context.Background()); err == nil || !strings.Contains(err.Error(), "schema 1") {
+		t.Errorf("legacy index: %v", err)
 	}
 }

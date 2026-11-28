@@ -174,7 +174,7 @@ func OperationalCandidates(words []string) []Candidate {
 	case words[0] == "request" && len(words) == 3 && words[1] == "system" && words[2] == "upgrade":
 		return []Candidate{{"check", "ask the update server for a newer release now (downloads it)"}, {"install", "install the downloaded release; ngfwd restarts"}}
 	case words[0] == "show" && len(words) == 2 && words[1] == "system":
-		return []Candidate{{"updates", "the update server, the last check, a release waiting to install"}}
+		return []Candidate{{"time", "the clock and NTP synchronization"}, {"updates", "the update server, the last check, a release waiting to install"}}
 	case words[0] == "request" && len(words) == 2 && words[1] == "snmp":
 		return []Candidate{{"credential", "v3 users and v2c communities"}}
 	case words[0] == "request" && len(words) == 3 && words[1] == "snmp" && words[2] == "credential":

@@ -324,6 +324,9 @@ func (d *Daemon) mgmtRoutes() []mgmtRoute {
 			v, err := d.RestoreBackup(c, req)
 			reply(w, v, err)
 		}},
+		{"GET /v1/time", view(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
+			reply(w, d.Time(), nil)
+		}},
 		{"GET /v1/updates", view(accounts.Upgrades), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
 			reply(w, d.Updates(), nil)
 		}},

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/stevejboyle/sjb-os/internal/appid"
 	"github.com/stevejboyle/sjb-os/internal/geoip"
+	"github.com/stevejboyle/sjb-os/internal/timesync"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -63,6 +64,14 @@ func (c *Config) Validate() error {
 	case "", "on", "off":
 	default:
 		v.add("system.update_check", "must be on or off, got %q", c.System.UpdateCheck)
+	}
+	if len(c.System.NTPServers) > timesync.MaxServers {
+		v.add("system.ntp_servers", "at most %d servers", timesync.MaxServers)
+	}
+	for i, s := range c.System.NTPServers {
+		if !timesync.ValidServer(s) {
+			v.add(fmt.Sprintf("system.ntp_servers[%d]", i), "%q is not a host name or IPv4 address", s)
+		}
 	}
 	if c.System.UpdateServer != "" {
 		if err := validUpdateServer(c.System.UpdateServer); err != nil {

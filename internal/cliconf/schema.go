@@ -95,6 +95,7 @@ var Kinds = []*Kind{
 		{Name: "decryption", Field: "decryption", Kind: vEnum, Enum: []string{"on", "off", "observe"}, Help: "TLS decryption for connections a decryption-rule decrypts: on (default), off, or observe (log what it would decrypt, pass everything through)"},
 		{Name: "decryption-builtin-exclusions", Field: "decryption_builtin_exclusions", Kind: vEnum, Enum: []string{"on", "off"}, Help: "never decrypt SJB-OS's built-in list of banking, payment, health and government sites (on unless set off)"},
 		{Name: "update-check", Field: "update_check", Kind: vEnum, Enum: []string{"on", "off"}, Help: "check the update server daily and download a newer SJB-OS release (never installed without an admin; on unless set off)"},
+		{Name: "ntp-servers", Field: "ntp_servers", Kind: vList, Hint: "<server>", Help: "time servers (names or IPv4 addresses; none: Debian's pool); the online update needs a synchronized clock"},
 		{Name: "update-server", Field: "update_server", Kind: vStr, Hint: "<https-url>", Help: "update server (default https://updates.os.sjbconsulting.ai)"},
 	}},
 	{Name: "decryption-rule", Key: "decryption_rules", Ordered: true, Help: "which TLS connections to decrypt, first match wins (unmatched: not decrypted)", Attrs: []Attr{

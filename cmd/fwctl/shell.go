@@ -36,6 +36,8 @@ const shellHelp = `SJB-OS commands:
   show status                 running revision, uncommitted changes, pending confirm
   show version                SJB-OS version, upgrade history, OS packages
                               and whether a reboot is needed
+  show system time            the clock, whether NTP has synchronized it, and the
+                              servers (set system ntp-servers)
   show system updates         the update server, the last check, and a
                               downloaded release waiting to be installed
   show running | candidate    the config, as YAML
@@ -579,6 +581,8 @@ func showCmd(args []string) error {
 		return nil
 	case what == "system" && len(rest) == 1 && rest[0] == "updates":
 		return showUpdates()
+	case what == "system" && len(rest) == 1 && rest[0] == "time":
+		return showTime()
 	case (what == "running" || what == "candidate") && len(rest) == 0:
 		return dispatch("show", []string{what})
 	case what == "diff" && len(rest) == 0:

@@ -1044,6 +1044,8 @@ function pageDashboard() {
       card("Objects", (c.addresses ?? 0) + (c.address_groups ?? 0) + (c.services ?? 0), `${c.addresses ?? 0} addresses, ${c.address_groups ?? 0} groups, ${c.services ?? 0} services`),
       card("Quarantined hosts", quarantined, `${totalTags} tag registrations in all`),
       card("SJB-OS", st.version || "dev", st.hostname || ""),
+      st.clock && st.clock.available ? card("Clock", st.clock.synchronized ? "synchronized" : "not synchronized",
+        st.clock.synchronized ? `NTP: ${st.clock.server || "server"}` : "online update checks wait for a synchronized clock (show system time)") : null,
     ),
     can("monitoring") ? dashboardCharts() : null,
     h("section", { class: "panel" }, h("h2", {}, "Interfaces"),

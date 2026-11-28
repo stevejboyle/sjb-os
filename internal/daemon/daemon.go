@@ -35,6 +35,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/store"
 	"github.com/stevejboyle/sjb-os/internal/sysname"
 	"github.com/stevejboyle/sjb-os/internal/tags"
+	"github.com/stevejboyle/sjb-os/internal/timesync"
 	"github.com/stevejboyle/sjb-os/internal/upgrade"
 )
 
@@ -67,7 +68,10 @@ type Daemon struct {
 	frrApplied  string // frr.conf + daemons last applied without error
 	nics        nicaddr.Syncer
 	host        sysname.Syncer
-	wantHost    string            // system.hostname of the running config
+	wantHost    string          // system.hostname of the running config
+	wantNTP     []string        // system.ntp_servers of the running config
+	timeSync    timesync.Syncer // applies wantNTP
+	timeRead    func([]string) timesync.Status
 	wantNICs    map[string]string // physical NIC -> configured address
 	nicStates   []nicaddr.State
 	netdev      netdev.Syncer
@@ -213,6 +217,23 @@ func (d *Daemon) SetNICs(n nicaddr.Syncer) { d.nics = n }
 // Call before Start.
 func (d *Daemon) SetHostname(h sysname.Syncer) { d.host = h }
 
+// SetTimeSync sets how system.ntp_servers reach timesyncd and how the
+// clock's state is read. Call before Start.
+func (d *Daemon) SetTimeSync(s timesync.Syncer, read func([]string) timesync.Status) {
+	d.timeSync, d.timeRead = s, read
+}
+
+// Time reports the clock and its synchronization.
+func (d *Daemon) Time() timesync.Status {
+	d.mu.Lock()
+	servers, read := slices.Clone(d.wantNTP), d.timeRead
+	d.mu.Unlock()
+	if read == nil {
+		return timesync.Status{Time: d.Now().UTC(), Servers: append([]string{}, servers...)}
+	}
+	return read(servers)
+}
+
 // NICs reports the configured physical NIC addresses and whether each is applied.
 func (d *Daemon) NICs() []nicaddr.State {
 	d.mu.Lock()
@@ -256,6 +277,13 @@ func wantedNet(cfg *config.Config) netdev.Want {
 // a warning per device that isn't yet. Callers hold d.mu.
 func (d *Daemon) syncNetLocked(mode nicaddr.Mode) []string {
 	var warn []string
+	if d.timeSync != nil {
+		if changed, err := d.timeSync.Sync(d.wantNTP); err != nil {
+			warn = append(warn, fmt.Sprintf("NTP servers not applied: %v", err))
+		} else if changed {
+			d.log.Info("NTP servers applied", "servers", strings.Join(d.wantNTP, " "))
+		}
+	}
 	if d.wantHost != "" {
 		if changed, err := d.host.Sync(d.wantHost); err != nil {
 			warn = append(warn, fmt.Sprintf("hostname not applied: %v", err))
@@ -519,6 +547,7 @@ func (d *Daemon) Start() error {
 	d.policy = policyOf(cfg)
 	d.wantNICs = wantedNICs(cfg)
 	d.wantHost = strings.TrimSpace(cfg.System.Hostname)
+	d.wantNTP = slices.Clone(cfg.System.NTPServers)
 	d.wantNet = wantedNet(cfg)
 	d.wantRoutes = wantedRoutes(cfg)
 	d.wantNATIPs = wantedNATIPs(cfg)
@@ -843,6 +872,7 @@ func (d *Daemon) commitLocked(data []byte, author, message string, confirm time.
 	d.ifaddrSets, d.ifaddrFilled = res.IfAddrSets, nil
 	d.wantNICs = wantedNICs(cfg)
 	d.wantHost = strings.TrimSpace(cfg.System.Hostname)
+	d.wantNTP = slices.Clone(cfg.System.NTPServers)
 	d.wantNet = wantedNet(cfg)
 	d.wantRoutes = wantedRoutes(cfg)
 	d.wantNATIPs = wantedNATIPs(cfg)

@@ -5,6 +5,7 @@
 //	sjbpkg build -root DIR -version V [-min-from V] -key KEYFILE -o FILE
 //	sjbpkg verify -keys DIR FILE
 //	sjbpkg index -bundle FILE -url URL [-notes URL] -key KEYFILE -o DIR
+//	sjbpkg index -refresh -key KEYFILE -o DIR
 package main
 
 import (
@@ -24,7 +25,8 @@ const usage = `usage:
                                               sign the overlay under DIR into a bundle
   sjbpkg verify -keys DIR FILE              check a bundle against the *.pub keys in DIR
   sjbpkg index -bundle FILE -url URL [-notes URL] -key KEYFILE -o DIR
-                                              write and sign DIR/v1/stable.json for an update server
+                                              write and sign DIR/v1 and DIR/v2/stable.json for an update server
+  sjbpkg index -refresh -key KEYFILE -o DIR  re-sign the current release (new sequence, 90 more days)
   sjbpkg geoip-convert [-in F -month M] -o DIR
                                               the DB-IP country database, in the appliance's format
 `

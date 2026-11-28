@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -136,4 +137,46 @@ func sizeText(n int64) string {
 		return fmt.Sprintf("%d MB", (n+(1<<19))>>20)
 	}
 	return fmt.Sprintf("%d KB", max(1, (n+512)>>10))
+}
+
+func showTime() error {
+	out, err := call("GET", "/v1/time", nil)
+	if err != nil {
+		return err
+	}
+	var st struct {
+		Available bool      `json:"available"`
+		Time      time.Time `json:"time"`
+		Synced    bool      `json:"synchronized"`
+		NTP       bool      `json:"ntp"`
+		Server    string    `json:"server"`
+		Servers   []string  `json:"servers"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return err
+	}
+	fmt.Printf("time:         %s (%s)\n", st.Time.Local().Format("2006-01-02 15:04:05 MST"), st.Time.UTC().Format("15:04:05 UTC"))
+	switch {
+	case !st.Available:
+		fmt.Println("synchronized: unknown (timedatectl didn't answer)")
+	case st.Synced:
+		fmt.Printf("synchronized: yes, with %s\n", firstNonEmpty(st.Server, "an NTP server"))
+	case !st.NTP:
+		fmt.Println("synchronized: NO: the NTP client (systemd-timesyncd) isn't running; online update checks wait for a synchronized clock")
+	default:
+		fmt.Println("synchronized: NO: no NTP server has answered yet; online update checks wait for a synchronized clock")
+	}
+	servers := "Debian's pool (set system ntp-servers [ ... ] to use your own)"
+	if len(st.Servers) > 0 {
+		servers = strings.Join(st.Servers, " ")
+	}
+	fmt.Printf("servers:      %s\n", servers)
+	return nil
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
