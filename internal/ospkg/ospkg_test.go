@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/stevejboyle/sjb-os/internal/upgrade"
 	"io"
 	"os"
 	"path/filepath"
@@ -726,5 +727,69 @@ func TestNoRecommendationWithoutBootTime(t *testing.T) {
 	r.m.saveStatus(Status{State: StateOK, Time: time.Now(), Changes: []Change{{Package: "libc6", From: "1", To: "2"}}})
 	if st := r.m.Report(); st.RebootRecommended {
 		t.Errorf("recommended a reboot without knowing the boot time: %+v", st)
+	}
+}
+
+// A package failure (dpkg, a maintainer script, configure, a kernel or
+// initramfs hook: dpkg reports them all as a failed install) leaves the
+// upgrade recovery-required, never complete; a successful retry completes
+// it.
+func TestInstallFailureJournal(t *testing.T) {
+	r := newRig(t)
+	setUpgrade(t, r.root, "0.9.17-r01", "0.9.17-r02", "ok")
+	in := &upgrade.Installer{Root: r.root}
+	writeFile(t, filepath.Join(r.root, upgrade.StateDir, upgrade.JournalFile),
+		`{"op":"upgrade","from":"0.9.17-r01","to":"0.9.17-r02","phase":"activated"}`, 0o644)
+	setPackage(t, r.root, pkgDef{name: "linux-image-6.12.119+deb13-amd64", version: "6.12.119-0"})
+	r.bundle(pkgDef{name: "linux-image-6.12.119+deb13-amd64", version: "6.12.119-1"})
+	r.d.failNext = errors.New("subprocess installed post-installation script returned error exit status 1 (update-initramfs)")
+	if _, err := r.m.Install(); err == nil {
+		t.Fatal("want an error")
+	}
+	st, _ := in.Status()
+	if st.State != "recovery-required" || !strings.Contains(st.Journal.Reason, "OS packages didn't install") {
+		t.Fatalf("after a failed install: %q %+v", st.State, st.Journal)
+	}
+	if _, err := r.m.Install(); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := in.Status(); st.State != "" || st.Journal.Phase != upgrade.PhaseDone {
+		t.Errorf("after the retry: %q %+v", st.State, st.Journal)
+	}
+}
+
+// Kernel cleanup keeps the kernel the rollback target ran, even when it is
+// older than the two it would normally keep.
+func TestCleanupKeepsRollbackKernel(t *testing.T) {
+	r := newRig(t)
+	for _, k := range []string{"6.12.9", "6.12.116", "6.12.117", "6.12.118"} {
+		setPackage(t, r.root, pkgDef{name: "linux-image-" + k + "+deb13-amd64", version: k + "-1"})
+	}
+	// The version a rollback returns to ran 6.12.9.
+	writeFile(t, filepath.Join(r.root, "etc/ngfw-version"), "0.9.17-r02\n", 0o644)
+	writeFile(t, filepath.Join(r.root, upgrade.StateDir, "upgrades.json"), `{"rollback_to":"0.9.17-r01","history":[]}`, 0o644)
+	writeFile(t, filepath.Join(r.root, upgrade.StateDir, "releases/0.9.17-r01", SavedDir, "packages.json"),
+		`{"version":"0.9.17-r02","changes":[],"kernel":"6.12.9+deb13-amd64"}`, 0o644)
+	r.bundle(pkgDef{name: "x", version: "1"})
+	r.h.kernel = "6.12.118+deb13-amd64"
+	if _, err := r.m.Install(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.d.removes) != 1 || strings.Join(r.d.removes[0], " ") != "linux-image-6.12.116+deb13-amd64" {
+		t.Errorf("removed %v: the rollback target's 6.12.9 must stay", r.d.removes)
+	}
+}
+
+// The running kernel is recorded with the saved packages.
+func TestSavedRecordsKernel(t *testing.T) {
+	r := newRig(t)
+	setUpgrade(t, r.root, "0.9.17-r01", "0.9.17-r02", "in-progress")
+	setPackage(t, r.root, pkgDef{name: "a", version: "1"})
+	r.bundle(pkgDef{name: "a", version: "2"})
+	if _, err := r.m.Install(); err != nil {
+		t.Fatal(err)
+	}
+	if k := r.saved("0.9.17-r01").Kernel; k != r.h.kernel {
+		t.Errorf("saved kernel %q", k)
 	}
 }

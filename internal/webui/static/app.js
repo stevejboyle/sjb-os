@@ -2346,6 +2346,9 @@ async function pageSystem() {
     !up ? null : h("section", { class: "panel" }, h("h2", {}, "Upgrade"),
       up.error ? h("p", { class: "error" }, up.error) : h("div", {},
         h("p", {}, `Installed: SJB-OS ${up.version}.`, up.in_progress ? h("strong", {}, " An upgrade is in progress.") : null),
+        up.state === "recovery-required" ? h("div", { class: "notice warn" }, h("strong", {}, "Recovery required: "), (up.journal || {}).reason || "the last upgrade or rollback didn't finish", " See the guide's recovery procedure.") :
+        up.state === "packages-pending" ? h("p", { class: "muted" }, `SJB-OS ${(up.journal || {}).to || up.version} is installed; its OS packages are still installing, so the upgrade isn't complete yet.`) :
+        up.journal && up.journal.interrupted && (up.journal.phase === "done" || up.journal.phase === "rolled-back") ? h("p", { class: "muted" }, `The last ${up.journal.op} was interrupted and recovered: ${up.journal.reason || ""}`) : null,
         osPackagesPanel(up),
         onlineUpdatesPanel(upd, up.version),
         h("h3", {}, "Upload a bundle"),

@@ -115,6 +115,9 @@ func (s Status) Security() int {
 type Saved struct {
 	Version string   `json:"version"` // the SJB-OS version these belong to
 	Changes []Change `json:"changes"`
+	// Kernel is the kernel running when the upgrade replaced them: the one
+	// a rollback returns to, which kernel cleanup never removes.
+	Kernel string `json:"kernel,omitempty"`
 }
 
 // Manager installs and restores packages on the system under Root.
@@ -352,10 +355,13 @@ func (m *Manager) Install() ([]Change, error) {
 		return nil, m.fail(nil, fmt.Errorf("reading dpkg's database: %w", err))
 	}
 	todo := toInstall(debs, inst)
+	journal := &upgrade.Installer{Root: m.Root}
 	if len(todo) == 0 {
+		journal.SetJournalPhase(upgrade.PhaseDone, "")
 		m.cleanupKernels(inst)
 		return nil, nil
 	}
+	journal.SetJournalPhase(upgrade.PhasePackages, "")
 	sec := m.securityUpdates()
 	var changes []Change
 	var need uint64
@@ -390,6 +396,7 @@ func (m *Manager) Install() ([]Change, error) {
 		return changes, err
 	}
 	m.logf("done: %d package(s) updated", len(changes))
+	journal.SetJournalPhase(upgrade.PhaseDone, "")
 	if after, err := installedPackages(m.Root); err == nil {
 		m.cleanupKernels(after)
 	}
@@ -398,6 +405,10 @@ func (m *Manager) Install() ([]Change, error) {
 
 func (m *Manager) fail(changes []Change, err error) error {
 	m.saveStatus(Status{State: StateFailed, Time: m.now().UTC(), Error: err.Error(), Changes: changes})
+	// The upgrade isn't complete while its packages failed: say so, with
+	// what to do (they retry at the next ngfwd start; or roll back).
+	(&upgrade.Installer{Root: m.Root}).SetJournalPhase(upgrade.PhaseRecoveryRequired,
+		"the OS packages didn't install ("+err.Error()+"); they retry when ngfwd next starts, or fwctl upgrade rollback returns to the previous version")
 	return err
 }
 
@@ -415,6 +426,9 @@ func (m *Manager) save(changes []Change, inst map[string]stanza) error {
 		return err
 	}
 	saved.Version = version
+	if saved.Kernel == "" {
+		saved.Kernel = m.Host.RunningKernel()
+	}
 	have := map[string]bool{}
 	for _, c := range saved.Changes {
 		have[c.Package] = true
@@ -456,9 +470,16 @@ func (m *Manager) cleanupKernels(inst map[string]stanza) {
 	if len(ks) <= 2 || ks[len(ks)-1] != m.Host.RunningKernel() {
 		return
 	}
+	keep := m.rollbackKernel()
 	var old []string
 	for _, k := range ks[:len(ks)-2] {
+		if k == keep {
+			continue // the rollback target's kernel stays
+		}
 		old = append(old, "linux-image-"+k)
+	}
+	if len(old) == 0 {
+		return
 	}
 	m.logf("removing old kernels: %s", strings.Join(old, " "))
 	if out, err := m.Dpkg.Remove(old, true); err != nil {
@@ -713,4 +734,18 @@ func lastLines(b []byte, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, " | ")
+}
+
+// rollbackKernel is the kernel the version a rollback would return to ran
+// ("" if unknown).
+func (m *Manager) rollbackKernel() string {
+	st, err := (&upgrade.Installer{Root: m.Root}).Status()
+	if err != nil || st.RollbackTo == "" {
+		return ""
+	}
+	saved, err := readSaved(filepath.Join(m.p(upgrade.StateDir), "releases", st.RollbackTo, SavedDir))
+	if err != nil {
+		return ""
+	}
+	return saved.Kernel
 }

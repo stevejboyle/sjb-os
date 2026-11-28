@@ -66,6 +66,17 @@ func upgradeCmd(args []string) error {
 		if st.InProgress {
 			fmt.Println("an upgrade is in progress")
 		}
+		switch st.State {
+		case "packages-pending":
+			fmt.Printf("state:     SJB-OS %s is installed; its OS packages are still installing (not complete yet)\n", st.Journal.To)
+		case "recovery-required":
+			fmt.Printf("state:     RECOVERY REQUIRED: %s\n", st.Journal.Reason)
+		case "in-progress":
+			fmt.Printf("state:     %s %s -> %s in progress (%s)\n", st.Journal.Op, st.Journal.From, st.Journal.To, st.Journal.Phase)
+		}
+		if j := st.Journal; j != nil && j.Interrupted && j.Finished() {
+			fmt.Printf("note:      the last %s was interrupted and recovered: %s\n", j.Op, j.Reason)
+		}
 		printPackages(pk, false)
 		for _, e := range st.History {
 			line := fmt.Sprintf("%s  %-8s %s -> %s  %s", e.Time.Local().Format("2006-01-02 15:04"), e.Action, e.From, e.To, e.Result)
@@ -123,6 +134,14 @@ func upgradeCmd(args []string) error {
 		fmt.Printf("SJB-OS %s is running. Fresh paint on the gatehouse, same guard.\n", b.Manifest.Version)
 		fmt.Println("OS packages install in the background: see `fwctl upgrade status` (a new kernel needs a reboot)")
 		return nil
+	case "recover":
+		// Run by ngfwd.service before ngfwd starts: finish or undo an
+		// install or rollback a crash or power cut cut short.
+		msg, err := in.Recover()
+		if msg != "" {
+			fmt.Println("upgrade recovery:", msg)
+		}
+		return err
 	case "reset-trust":
 		// The online update's replay state: clearing it means the next
 		// index is accepted on its own merits (signature, expiry), with no
@@ -167,7 +186,7 @@ func upgradeCmd(args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: upgrade status|verify FILE|apply FILE|rollback|release|reset-trust")
+	return fmt.Errorf("usage: upgrade status|verify FILE|apply FILE|rollback|release|recover|reset-trust")
 }
 
 func readBundle(in *upgrade.Installer, path string) (*upgrade.Bundle, error) {

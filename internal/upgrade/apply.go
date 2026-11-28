@@ -59,6 +59,10 @@ type Status struct {
 	RollbackTo string  `json:"rollback_to,omitempty"`
 	InProgress bool    `json:"in_progress"`
 	History    []Event `json:"history"`
+	// State is the last operation's unfinished state, from the journal:
+	// "" (complete), packages-pending, recovery-required or in-progress.
+	State   string   `json:"state,omitempty"`
+	Journal *Journal `json:"journal,omitempty"`
 }
 
 type state struct {
@@ -149,6 +153,12 @@ func (in *Installer) Status() (Status, error) {
 	if n := len(st.History); n > 0 && st.History[n-1].Result == "in-progress" {
 		s.InProgress = true
 	}
+	if j, err := in.ReadJournal(); err == nil && j != nil {
+		s.Journal, s.State = j, j.State()
+	} else if err != nil {
+		s.State = "recovery-required"
+		s.Journal = &Journal{Phase: PhaseRecoveryRequired, Reason: err.Error()}
+	}
 	return s, nil
 }
 
@@ -172,6 +182,10 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 	ev, err := in.begin("upgrade", cur, b.Manifest.Version)
 	if err != nil {
 		return err
+	}
+	jr := Journal{Op: "upgrade", From: cur, To: b.Manifest.Version, Phase: PhasePrepare}
+	if err := in.journal(jr); err != nil {
+		return in.finish(ev, "failed", err)
 	}
 
 	bdir := in.p(filepath.Join(StateDir, "releases", cur))
@@ -207,6 +221,14 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 	if err := writeJSON(filepath.Join(bdir, "backup.json"), bk); err != nil {
 		return in.finish(ev, "failed", err)
 	}
+	// Nothing is replaced until the backup is known to be complete.
+	if err := checkBackup(bdir, bk, in); err != nil {
+		return in.finish(ev, "failed", fmt.Errorf("the backup of %s is incomplete, nothing changed: %w", cur, err))
+	}
+	jr.Phase = PhaseFilesBackedUp
+	if err := in.journal(jr); err != nil {
+		return in.finish(ev, "failed", err)
+	}
 
 	changed := make([]string, 0, len(b.Manifest.Files))
 	for _, f := range b.Manifest.Files {
@@ -215,13 +237,48 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 		}
 		changed = append(changed, f.Path)
 	}
+	jr.Phase = PhaseFilesInstalled
+	if err := in.journal(jr); err != nil {
+		return in.restoreAfter(ev, bdir, err)
+	}
 	if err := in.activate(changed); err != nil {
 		return in.restoreAfter(ev, bdir, err)
 	}
 	if err := in.setRollback(cur); err != nil {
 		return err
 	}
+	// The files are in and ngfwd is healthy; the OS packages install next,
+	// in the background (sjb-packages), and move the journal on.
+	jr.Phase = PhaseActivated
+	if in.RestorePackages == nil {
+		jr.Phase = PhaseDone // no package step here (tests, development)
+	}
+	if err := in.journal(jr); err != nil {
+		return err
+	}
 	return in.finish(ev, "ok", nil)
+}
+
+// checkBackup verifies every file the backup lists is there, readable and
+// the size of the file it saved.
+func checkBackup(bdir string, bk backup, in *Installer) error {
+	for _, f := range bk.Files {
+		if !f.Existed {
+			continue
+		}
+		saved, err := os.Stat(filepath.Join(bdir, "files", filepath.FromSlash(f.Path)))
+		if err != nil {
+			return err
+		}
+		live, err := os.Stat(in.p(f.Path))
+		if err != nil {
+			return err
+		}
+		if saved.Size() != live.Size() {
+			return fmt.Errorf("%s: saved %d bytes of %d", f.Path, saved.Size(), live.Size())
+		}
+	}
+	return nil
 }
 
 // Rollback restores the files the last successful upgrade replaced. If the
@@ -251,24 +308,45 @@ func (in *Installer) Rollback() (res RollbackResult, err error) {
 	if err != nil {
 		return res, err
 	}
+	jr := Journal{Op: "rollback", From: cur, To: st.RollbackTo, Phase: PhaseRollbackStarted}
+	if err := in.journal(jr); err != nil {
+		return res, in.finish(ev, "failed", err)
+	}
+	fail := func(err error) (RollbackResult, error) {
+		jr.Reason = err.Error()
+		// Nothing changed yet: the current version stays as it is.
+		if jr.Phase == PhaseRollbackStarted {
+			jr.Phase = PhaseDone
+		} else {
+			jr.Phase = PhaseRecoveryRequired
+		}
+		in.journal(jr)
+		return res, in.finish(ev, "failed", err)
+	}
 	bdir := in.p(filepath.Join(StateDir, "releases", st.RollbackTo))
 	pkgs := ""
 	if in.RestorePackages != nil {
 		if pkgs, err = in.RestorePackages(bdir); err != nil {
-			return res, in.finish(ev, "failed", fmt.Errorf("restoring OS packages: %w", err))
+			// Restore may have put some packages back before failing.
+			jr.Phase = PhasePackagesRestored
+			return fail(fmt.Errorf("restoring OS packages: %w; some may already be at the earlier versions (show version)", err))
 		}
+		jr.Phase = PhasePackagesRestored
+		in.journal(jr)
 	}
 	if in.BeforeRollback != nil {
 		if err := in.BeforeRollback(); err != nil {
-			return res, in.finish(ev, "failed", fmt.Errorf("preparing rollback: %w", err))
+			return fail(fmt.Errorf("preparing rollback: %w", err))
 		}
 	}
 	changed, err := in.restore(bdir)
 	if err != nil {
-		return res, in.finish(ev, "failed", err)
+		return fail(err)
 	}
+	jr.Phase = PhaseFilesRestored
+	in.journal(jr)
 	if res, err = in.restoreConfig(bdir, st, cur); err != nil {
-		return res, in.finish(ev, "failed", fmt.Errorf("restoring the config: %w", err))
+		return fail(fmt.Errorf("restoring the config: %w", err))
 	}
 	res.Packages = pkgs
 	if res.ConfigRestored {
@@ -277,11 +355,13 @@ func (in *Installer) Rollback() (res RollbackResult, err error) {
 		}
 	}
 	if err := in.activate(changed); err != nil {
-		return res, in.finish(ev, "failed", err)
+		return fail(err)
 	}
 	if err := in.setRollback(""); err != nil {
 		return res, err
 	}
+	jr.Phase = PhaseRolledBack
+	in.journal(jr)
 	return res, in.finish(ev, "ok", nil)
 }
 
@@ -399,21 +479,43 @@ func (in *Installer) activate(changed []string) error {
 
 // restoreAfter puts the backup back after a failed install and records why.
 func (in *Installer) restoreAfter(ev int, bdir string, cause error) error {
-	changed, err := in.restore(bdir)
-	if err == nil {
-		err = in.activate(changed)
-	}
-	if err == nil && in.RestorePackages != nil {
-		// The new version's packages may have started installing when its
-		// ngfwd started: put the saved versions back too.
-		if _, perr := in.RestorePackages(bdir); perr != nil {
-			err = fmt.Errorf("restoring OS packages: %w", perr)
-		}
-	}
+	cur, _ := in.CurrentVersion()
+	from := filepath.Base(bdir)
+	jr := Journal{Op: "rollback", From: cur, To: from, Phase: PhaseRollbackStarted, Reason: cause.Error()}
+	in.journal(jr)
+	err := in.undoUpgrade(bdir, &jr)
 	if err != nil {
+		jr.Phase, jr.Reason = PhaseRecoveryRequired, fmt.Sprintf("the upgrade failed (%v) and restoring %s also failed (%v); see the guide's recovery procedure", cause, from, err)
+		in.journal(jr)
 		return in.finish(ev, "failed", fmt.Errorf("%v; restoring the previous version also failed: %v", cause, err))
 	}
 	return in.finish(ev, "restored", fmt.Errorf("%v; previous version restored", cause))
+}
+
+// undoUpgrade puts the previous version back after a failed or interrupted
+// upgrade, in dependency order: the OS packages first (the new version's
+// may have started installing; the old software must not start against
+// them), then the files, then ngfwd is started and checked. Each step is
+// idempotent, so a recovery may run it again.
+func (in *Installer) undoUpgrade(bdir string, jr *Journal) error {
+	if in.RestorePackages != nil && jr.Phase == PhaseRollbackStarted {
+		if _, err := in.RestorePackages(bdir); err != nil {
+			return fmt.Errorf("restoring OS packages: %w", err)
+		}
+		jr.Phase = PhasePackagesRestored
+		in.journal(*jr)
+	}
+	changed, err := in.restore(bdir)
+	if err != nil {
+		return err
+	}
+	jr.Phase = PhaseFilesRestored
+	in.journal(*jr)
+	if err := in.activate(changed); err != nil {
+		return err
+	}
+	jr.Phase = PhaseRolledBack
+	return in.journal(*jr)
 }
 
 func (in *Installer) restore(bdir string) ([]string, error) {
@@ -556,5 +658,13 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// The rename itself must survive a power cut too.
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
 }

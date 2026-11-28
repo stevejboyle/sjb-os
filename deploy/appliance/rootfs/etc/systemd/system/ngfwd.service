@@ -7,6 +7,9 @@ Before=network-pre.target
 Wants=network-pre.target
 
 [Service]
+# Finish or undo an install or rollback a crash or power cut cut short
+# (nothing while one is running: it holds the upgrade lock).
+ExecStartPre=-/usr/local/sbin/fwctl upgrade recover
 ExecStart=/usr/local/sbin/ngfwd \
     -state /var/lib/ngfw \
     -socket /run/ngfw/ngfwd.sock \
