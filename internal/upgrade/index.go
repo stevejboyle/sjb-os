@@ -61,7 +61,9 @@ type Index struct {
 	// they have accepted.
 	Sequence uint64 `json:"sequence,omitempty"`
 	// Expires (schema 2): appliances refuse the index after this.
-	Expires time.Time `json:"expires,omitempty"`
+	// omitzero: omitempty never omits a struct, so a schema 1 index would
+	// otherwise carry "expires": "0001-01-01T00:00:00Z".
+	Expires time.Time `json:"expires,omitzero"`
 	Latest  Release   `json:"latest"`
 }
 

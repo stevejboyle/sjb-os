@@ -44,6 +44,9 @@ func TestIndexWritesBothSchemasAndRefreshes(t *testing.T) {
 	if v1.Schema != 1 || v1.Sequence != 0 || v2.Schema != 2 || v2.Sequence != 1 || v2.Expires.Sub(v2.Published) != upgrade.IndexLifetime || v2.Latest != v1.Latest {
 		t.Fatalf("v1 %+v / v2 %+v", v1, v2)
 	}
+	if raw, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(upgrade.IndexPath))); err != nil || strings.Contains(string(raw), "expires") || strings.Contains(string(raw), "sequence") {
+		t.Fatalf("v1 index carries schema 2 fields (%v):\n%s", err, raw)
+	}
 	// -refresh: same release, the next sequence, a new expiry.
 	if err := index([]string{"-refresh", "-key", keyFile, "-o", out, "-published", "2027-01-15T00:00:00Z"}); err != nil {
 		t.Fatal(err)
