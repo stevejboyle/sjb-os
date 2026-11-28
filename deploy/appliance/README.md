@@ -16,7 +16,8 @@ README).
 SJB-OS (Stops Junk at the Border) is a
 firewall packaged as a VMware OVA, and that is the only supported way to run
 it. The VM is Debian 13 with ngfwd, nftables and open-vm-tools: 3 vmxnet3
-NICs, 2 vCPU, 2 GB RAM, 8 GB disk. Give it 4 GB of RAM to use the IPS.
+NICs, 2 vCPU, 2 GB RAM, 8 GB disk. Give it 4 GB of RAM to use the IPS, and
+6 GB to run the IPS and TLS decryption together (see [Memory](#memory)).
 
 ## Before you start
 
@@ -1032,7 +1033,8 @@ command-and-control traffic, scans, policy violations), and blocks or logs
 what matches.
 
 **Give the VM 4 GB of RAM** before using it: Suricata with the full set uses
-about 1 GB. A commit warns on less. Suricata also needs a CPU with SSE4.2
+about 1 GB. A commit warns on less. With TLS decryption and routing as well,
+give it 6 GB (see [Memory](#memory)). Suricata also needs a CPU with SSE4.2
 (every x86-64 CPU since about 2008; only an old EVC baseline would hide it):
 without it the package doesn't install, and `show ips` keeps reporting
 Suricata as not installed.
@@ -1883,6 +1885,28 @@ give the passphrase if it has one.
 - A backup from a newer SJB-OS whose format or config this version can't
   read is refused; upgrade first.
 
+## Memory
+
+| What runs | RAM |
+| --- | --- |
+| Rules, NAT, routing, App Identification | 2 GB |
+| The IPS (Suricata, the full ET Open set) | 4 GB |
+| The IPS and TLS decryption together | 6 GB |
+
+Suricata alone uses about 1 GB, and more for a short time when it loads new
+signatures. tlsd may use up to 1 GB (its limit) with many connections
+being decrypted.
+
+**Swap (from 0.9.17-r03):** the appliance keeps a 1 GB swap file,
+`/var/swap`, used only under memory pressure (`vm.swappiness` 10). Without
+swap, an appliance that runs short of memory doesn't fail cleanly: the
+kernel evicts programs' code and keeps reading it back, and the box stops
+responding until it is rebooted. With swap it slows down instead. The file
+is made once, when ngfwd first starts, and only if the disk has 4 GB free;
+otherwise the system log says why there is none. Prometheus reports
+`sjbos_swap_total_bytes` and `sjbos_swap_free_bytes` beside the memory
+figures.
+
 ## Upgrading
 
 From 0.3.0 on, SJB-OS upgrades in place. Each release has a signed
@@ -2069,6 +2093,39 @@ failure part way through can leave some packages restored and some not:
 status says so, never "complete". A restored kernel or library takes
 effect only after a reboot (`show version` says "reboot required").
 Kernel cleanup never removes the kernel the rollback target ran.
+
+### Memory during an install
+
+An install restarts ngfwd and the services around it. From 0.9.17-r03 it
+reads the bundle from disk as it goes (a few MB of memory, whatever the
+bundle's size), and it refuses to start when less than 256 MB is free
+(available memory plus free swap):
+
+```
+not enough free memory to install safely (180 MiB available, 256 MiB needed):
+reboot the appliance, or stop what is using memory, then try again
+```
+
+The CLI, the web UI and the online install all say this. As root at the
+console, `fwctl upgrade apply -force-memory FILE` installs anyway; stop the
+IPS first (`systemctl stop sjb-ips`) if you do. Rollbacks aren't checked:
+they read no bundle.
+
+**Before 0.9.17-r03 the installer held the whole bundle in memory**, about
+600 MB for a 175 MB bundle, and the online update's check about as much
+again. On a 4 GB appliance running the IPS and TLS decryption that was
+enough to freeze it (with no swap, nothing gets killed; the system just
+stops responding) until it was rebooted. The installed version's code runs
+an install, so **when upgrading from 0.9.17-r02 or earlier, reboot the
+appliance just before installing**.
+
+### Upgrading from 0.9.17-r02
+
+- Reboot just before installing (see above): 0.9.17-r02's installer still
+  reads the bundle into memory.
+- The appliance gets a 1 GB swap file (see [Memory](#memory)) when ngfwd
+  first starts on 0.9.17-r03. A rollback to r02 turns it off and removes
+  it.
 
 ### Upgrading from 0.9.17-r01
 

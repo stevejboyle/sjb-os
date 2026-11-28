@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -134,7 +135,9 @@ func upgradeCmd(args []string) error {
 		cur, _ := in.CurrentVersion()
 		fmt.Printf("upgrading SJB-OS %s -> %s (signed by %q)\n", cur, b.Manifest.Version, b.KeyName)
 		in.Sys.(*appliance).expectCurrentRevision()
-		if err := in.Apply(b, *reinstall); err != nil {
+		err = in.Apply(b, *reinstall)
+		reportMemory()
+		if err != nil {
 			return err
 		}
 		fmt.Printf("SJB-OS %s is running. Fresh paint on the gatehouse, same guard.\n", b.Manifest.Version)
@@ -294,4 +297,13 @@ func noPendingCommit() error {
 		return fmt.Errorf("a commit is waiting for confirmation; run `fwctl confirm` (or let it roll back) first")
 	}
 	return nil
+}
+
+// reportMemory logs what the install allocated (its journal shows it): the
+// bundle is mapped from disk and streamed, so this stays a few MB whatever
+// the bundle's size. The boot test checks it.
+func reportMemory() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	fmt.Printf("install memory: %d MB from the system (Go runtime), %d MB allocated in all; the bundle is read from disk\n", m.Sys>>20, m.TotalAlloc>>20)
 }

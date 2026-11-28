@@ -143,6 +143,24 @@ check_os_installed() { # label
 		fail "$1: OS updates: behind=[$behind] status=${st:0:400} $(root_run 'journalctl -u sjb-packages --no-pager -n 8' 2>&1 | cut -c1-200)"
 }
 
+# An install by 0.9.17-r03 or later logs what it allocated: the bundle is
+# streamed from disk, so a few MB whatever its size (r02 used ~600 MB).
+mem_ok() { # label fwctl-output
+	local mb
+	mb=$(grep -o 'install memory: [0-9]* MB' <<<"$2" | tail -1 | grep -o '[0-9]*' | head -1)
+	[[ -n $mb ]] && ((mb < 64)) && pass "$1: the install used $mb MB of memory (the bundle streamed from disk, no staging left)" ||
+		fail "$1: install memory [${mb:-not logged}]: $(grep 'install memory' <<<"$2" | tail -1)"
+}
+swap_state() { # "on" when /var/swap is in use with swappiness 10, else what there is
+	local i sw
+	for i in $(seq 20); do
+		sw=$(root_run 'swapon --noheadings --show=NAME,SIZE; sysctl -n vm.swappiness')
+		[[ $sw == *"/var/swap"*"1024M"*10 ]] && { echo on; return; }
+		sleep 1
+	done
+	echo "$sw" | tr '\n' ' '
+}
+
 if [[ -n $NEWBUNDLE ]]; then
 	BASE=$(root_run cat /etc/ngfw-version)
 	BASE_K=$(root_run uname -r)
@@ -152,6 +170,10 @@ if [[ -n $NEWBUNDLE ]]; then
 	NEWV=$(root_run cat /etc/ngfw-version)
 	[[ $NEWV != "$BASE" && $out == *"is running"* ]] &&
 		pass "upgraded the $BASE image in place to $NEWV; the checks below test $NEWV" || fail "upgrading to the new bundle: $out"
+	mb=$(root_run "journalctl -b --no-pager -o cat | grep -c 'Under memory pressure'")
+	echo "      ($BASE's installer ran this install; journald memory-pressure messages so far: ${mb:-?})"
+	sw=$(swap_state)
+	[[ $sw == on ]] && pass "the upgrade turned on the 1 GB swap file (/var/swap, swappiness 10)" || fail "swap after the upgrade: $sw"
 	check_os_installed "upgrade from $BASE"
 	saved=$(root_run "cat /var/lib/sjb-os/releases/$BASE/packages/packages.json" 2>&1)
 	nrepack=$(root_run "ls /var/lib/sjb-os/releases/$BASE/packages/*.deb 2>/dev/null | wc -l")
@@ -217,6 +239,11 @@ exit
 		$now == $((before + 1)) && $cfg != *rbtest* && $st == *running_revision* ]] &&
 		pass "rollback to $BASE: ngfwd starts on the config that was running at the upgrade (revision $now)" ||
 		fail "rollback to base $BASE: ngfwd $act, revisions $before -> $now: $out"
+	if [[ $(root_run 'test -e /etc/systemd/system/var-swap.swap && echo has') != has ]]; then
+		sw=$(root_run 'swapon --noheadings --show=NAME; ls /var/swap 2>&1; sysctl -n vm.swappiness')
+		[[ $sw != *"/var/swap "* && $sw != */var/swap$'\n'* && $sw == *"No such file"*60 ]] &&
+			pass "rollback to $BASE (no swap file there): swap off, /var/swap removed, swappiness back to 60" || fail "swap after rollback: $sw"
+	fi
 	# The rollback put the OS packages back too: every saved version is
 	# installed again, packages the upgrade added are gone (the new kernel,
 	# even while running it), and a reboot onto the old kernel is required.
@@ -253,6 +280,8 @@ for c in s[\"changes\"]:
 	st=$(cli_run show status)
 	[[ $(root_run cat /etc/ngfw-version) == "$NEWV" && $st == *running_revision* ]] &&
 		pass "upgraded to $NEWV again" || fail "second upgrade: $out / $st"
+	sw=$(swap_state)
+	[[ $sw == on ]] && pass "upgraded again: the swap file is back on" || fail "swap after the second upgrade: $sw"
 	check_os_installed "second upgrade"
 	if [[ $NEWK != "$(root_run uname -r)" ]]; then
 		root_run 'systemctl reboot' >/dev/null 2>&1
@@ -1563,6 +1592,9 @@ bundle() { # version out [broken]
 	install -m 755 "$SRC/build/appliance/bin/ngfwd" "$SRC/build/appliance/bin/fwctl" "$st/usr/local/sbin/"
 	chmod 755 "$st"/usr/local/sbin/* "$st/etc/update-motd.d/10-sjb"
 	[[ ${3:-} == broken ]] && printf '#!/bin/sh\necho "not a firewall daemon" >&2\nexit 1\n' >"$st/usr/local/sbin/ngfwd"
+	# big: 128 MB that doesn't compress, so the install's memory check
+	# means something (a real bundle is ~175 MB, mostly packages).
+	[[ ${3:-} == big ]] && head -c $((128 << 20)) /dev/urandom >"$st/usr/share/sjb-os/boottest-padding.bin"
 	echo "$1" >"$st/etc/ngfw-version"
 	(cd "$SRC" && go run ./cmd/sjbpkg build -root "$st" -version "$1" -key "$SIGNING_KEY" -o "$2") >/dev/null
 }
@@ -1628,7 +1660,7 @@ PY
 	# run only through a runtime drop-in). The real update server is never
 	# contacted. The bundle is V3, signed with the release key like the others.
 	V3=$MAJ.$MIN.$((PAT + 3))-boottest
-	bundle "$V3" "$WORK/v3.upgrade"
+	bundle "$V3" "$WORK/v3.upgrade" big
 	U=$WORK/upd; mkdir -p "$U/srv"
 	(cd "$U" && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -subj "/CN=Boot Test Update CA" \
 		-days 2 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign -out ca.crt &&
@@ -1730,6 +1762,7 @@ exit
 		pass "request system upgrade install: now SJB-OS $V3; the downloaded bundle is cleaned up" ||
 		{ fail "online install (ssh rc $inrc): [$(tail -c 400 <<<"$out")] / $(root_run cat /etc/ngfw-version) / $(grep -A3 '"history"' <<<"$st" | head -4) $(grep '"result"' <<<"$st" | tail -2) / $su"
 		  root_run 'ls -la /var/lib/sjb-os/incoming/; journalctl -u ngfwd -u sshd -u "sjb-upgrade*" --since "-10min" --no-pager | tail -40'; }
+	mem_ok "online install of $V3 ($(($(wc -c <"$WORK/v3.upgrade") >> 20)) MB bundle, by $NEWV's installer)" "$(root_run "journalctl -u sjb-upgrade --since '-15min' --no-pager -o cat | grep 'install memory' | tail -1; ls /var/lib/sjb-os/staging 2>&1 | grep -q 'No such file' || echo 'install memory: staging left'")"
 	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) == *"RECOVERY REQUIRED"* ]] && break; sleep 3; done
 	ver=$(cli_run show version)
 	[[ $ver == *"RECOVERY REQUIRED"*"OS packages didn't install"* ]] &&

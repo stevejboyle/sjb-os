@@ -57,7 +57,7 @@ outside) and manages it over SSH and the tag API on mgmt.
   undo locks those before a rollback to a version before 0.9.9-r09
   (`RBAC_VERSION` there: change it if this ships under another version;
   likewise `SNMP_VERSION`, 0.9.13-r01, below which undo stops snmpd and
-  removes its config).
+  removes its config, and `SWAP_VERSION`, 0.9.17-r03, the swap file).
 - Root: only what the operator sets at deploy time: `root_ssh_key` (SSH,
   key only, written by first boot to `/etc/ngfw/root_authorized_keys`,
   which upgrades never touch) and `root_password` (VMware console only).
@@ -330,6 +330,22 @@ records `+local-changes` in its source manifest.
   operation, never while the lock is held, never starting ngfwd itself.
   Keep every recovery step idempotent. cleanupKernels keeps the rollback
   target's kernel (Saved.Kernel).
+- Bundles are never held in memory (0.9.17-r03, internal/upgrade/open.go):
+  Open maps the file read-only, checks the signature over the mapped inner
+  archive and hashes each file as it streams (manifest.json must come
+  first, as Build writes it); Apply unpacks into var/lib/sjb-os/staging
+  with Extract (re-checks the file's SHA-256 and every file against the
+  verified manifest), copies from there with writeAtomicFrom, and removes
+  it (Recover too). Mapped reads run under guarded(): a file cut short is
+  an error, not a SIGBUS crash. Never io.ReadAll or os.ReadFile a bundle
+  again: 600 MB of copies froze a 4 GB appliance during an install.
+  Installs (fwctl apply, InstallUpdate, the web UI's Start) refuse with
+  upgrade.ErrLowMemory (409) below MinFreeMemory (MemAvailable + SwapFree);
+  rollbacks don't check. fwctl apply prints "install memory: N MB" (the
+  boot test checks it).
+- Swap (0.9.17-r03): sjb-migrate makes /var/swap (1 GB, with 4 GB of disk
+  free) and enables var-swap.swap; 91-sjb-swap.conf sets swappiness 10;
+  undo below SWAP_VERSION turns it off and removes it.
 
 ## Known phase 1 limits
 

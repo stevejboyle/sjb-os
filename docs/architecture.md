@@ -186,7 +186,11 @@ The design below is the target. Phase 1 simplified it on purpose:
   carry Debian's security and point-release updates and the kernel;
   `internal/ospkg` installs them in the background, saves the versions it
   replaces (repacked from dpkg's records) so a rollback can put them back,
-  and reports when a reboot is needed (never automatic).
+  and reports when a reboot is needed (never automatic). From 0.9.17-r03 a
+  bundle is never read into memory: it is mapped from disk, verified as it
+  streams, unpacked into a staging directory and copied into place (a few
+  MB whatever its size); installs refuse when free memory is low, and a
+  1 GB swap file keeps a short-of-memory appliance responsive.
 - Geo-blocking (0.9.15): rules name countries (`country:US`), optionally
   negated. `internal/geoip` holds DB-IP's country ranges (shipped, then
   refreshed monthly); the compiler turns each country in use into an nft

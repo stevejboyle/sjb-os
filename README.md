@@ -225,6 +225,11 @@ on Steve's own ESXi lab):
   NTP for the clock); downloads are HTTPS end to end; a recovery journal
   finishes or undoes interrupted upgrades; log entries name the data that
   classified them.
+- Installs that fit in memory (0.9.17-r03): bundles are verified and
+  installed straight from disk (a few MB instead of about 600 MB, which
+  froze a 4 GB appliance running the IPS during an install), an install
+  refuses when memory is short, and a 1 GB swap file keeps the appliance
+  responsive under memory pressure.
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).
