@@ -49,15 +49,21 @@ type Result struct {
 	// same transaction as Ruleset (Script joins them). Kept apart so the
 	// ruleset stays readable.
 	GeoElements string
+	// GeoUnresolved lists the countries the rules use that the database
+	// can't resolve (none loaded, or a partial one without them). Rules
+	// naming them were compiled fail closed (see addrExprs); a commit is
+	// refused while the list isn't empty.
+	GeoUnresolved []string
 }
 
 // Script is what to apply: the ruleset and the country set elements, as
 // one atomic transaction.
 func (r *Result) Script() string { return r.Ruleset + r.GeoElements }
 
-// GeoSource gives each country's IPv4 ranges (a *geoip.DB).
+// GeoSource gives each country's IPv4 ranges (a *geoip.DB). ok is false
+// when the database can't say what a country's addresses are.
 type GeoSource interface {
-	Ranges(cc string) []geoip.Range
+	Resolve(cc string) (ranges []geoip.Range, ok bool)
 }
 
 // Compile builds the ruleset. cfg must already be validated. tags is the
@@ -75,14 +81,14 @@ type Options struct {
 	// IPSInactive are signatures AssignIPSCodes found no safe code for:
 	// their exceptions are left out, with a warning.
 	IPSInactive []int
-	// Geo is the country database; nil leaves every country set empty
-	// (rules naming countries then match nothing, with a warning).
+	// Geo is the country database. nil resolves no country: every rule
+	// naming one is compiled fail closed and listed in GeoUnresolved.
 	Geo GeoSource
 }
 
 // CompileWith is Compile with options.
 func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*Result, error) {
-	c := &compiler{cfg: cfg, ipsCodes: opt.IPSCodes, ipsInactive: opt.IPSInactive, res: &Result{Sets: map[string]string{}, IfAddrSets: map[string]string{}, GeoSets: map[string]string{}}}
+	c := &compiler{cfg: cfg, ipsCodes: opt.IPSCodes, ipsInactive: opt.IPSInactive, geoUnresolved: map[string]bool{}, res: &Result{Sets: map[string]string{}, IfAddrSets: map[string]string{}, GeoSets: map[string]string{}}}
 	if c.ipsCodes == nil {
 		c.ipsCodes = IPSExceptionCodes(cfg)
 	}
@@ -383,7 +389,9 @@ type compiler struct {
 	firstApp    int            // position of the first such rule (-1: none)
 	ipsRules    []ipsRule      // rules whose traffic the IPS inspects
 	res         *Result
-	zoneIfaces  map[string][]string
+	// geoUnresolved are the countries the database can't resolve.
+	geoUnresolved map[string]bool
+	zoneIfaces    map[string][]string
 	// inVRF holds interfaces in a non-default VRF. For their traffic the
 	// forward and input hooks see the VRF device as iif, so they are matched
 	// with meta sdifname, and in NAT postrouting (where sdif isn't available)
@@ -451,6 +459,10 @@ func (c *compiler) index() error {
 type addrTerm struct {
 	static []string
 	set    string
+	// unresolved is the country code of a country term the database can't
+	// resolve. Its set is empty, so expr matches nothing; rules handle it
+	// fail closed in addrExprs.
+	unresolved string
 }
 
 func (t addrTerm) expr(field string) string {
@@ -474,7 +486,11 @@ func (c *compiler) addrTerms(names []string) []*addrTerm {
 		cc, ok := config.CountryCode(n)
 		if ok {
 			if set := c.res.GeoSets[cc]; set != "" && !slices.ContainsFunc(terms, func(t *addrTerm) bool { return t.set == set }) {
-				terms = append(terms, &addrTerm{set: set})
+				t := &addrTerm{set: set}
+				if c.geoUnresolved[cc] {
+					t.unresolved = cc
+				}
+				terms = append(terms, t)
 			}
 		}
 		return ok
@@ -646,8 +662,8 @@ func (c *compiler) rule(r config.Rule) ([]string, error) {
 	var lines []string
 	for _, zp := range pairs {
 		from, to := zp.from, zp.to
-		for _, src := range c.addrExprs(r.Source, r.SourceNegate, "saddr") {
-			for _, dst := range c.addrExprs(r.Destination, r.DestinationNegate, "daddr") {
+		for _, src := range c.addrExprs(r.Source, r.SourceNegate, "saddr", r.Action) {
+			for _, dst := range c.addrExprs(r.Destination, r.DestinationNegate, "daddr", r.Action) {
 				for _, svc := range c.svcTerms(r.Service) {
 					for _, v := range verdicts(r.Action, svc) {
 						parts := []string{}
@@ -688,7 +704,33 @@ func (c *compiler) rule(r config.Rule) ([]string, error) {
 			}
 		}
 	}
+	if cc := c.unresolvedIn(r.Source, r.Destination); cc != "" {
+		if len(lines) == 0 {
+			lines = append(lines, fmt.Sprintf("# rule %q matches nothing: country:%s is unresolved (fail closed)", r.Name, cc))
+		}
+		c.res.Warnings = append(c.res.Warnings, fmt.Sprintf("rule %q names country:%s, which is unresolved: compiled fail closed", r.Name, cc))
+	}
 	return lines, nil
+}
+
+// unresolvedIn returns the first unresolved country the lists name,
+// directly or through a static group ("" if none).
+func (c *compiler) unresolvedIn(lists ...[]string) string {
+	for _, names := range lists {
+		for _, n := range names {
+			if cc, ok := config.CountryCode(n); ok && c.geoUnresolved[cc] {
+				return cc
+			}
+			if g, ok := c.groups[n]; ok {
+				for _, m := range g.Static {
+					if cc, ok := config.CountryCode(m); ok && c.geoUnresolved[cc] {
+						return cc
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // covers reports whether rule a (earlier) matches every connection rule b
@@ -1191,8 +1233,27 @@ func (c *compiler) trunkDrop(b *strings.Builder, forward bool) {
 // addrExprs turns a rule's source or destination into match expressions,
 // one nft rule each ("" matches any). A negated list is one expression
 // that excludes every term: not in the addresses, and not in each set.
-func (c *compiler) addrExprs(names []string, negate bool, field string) []string {
+//
+// A country the database can't resolve fails closed, whatever the
+// negation: on an allow rule it matches no address (the side's other terms
+// still match; a negated side with one matches nothing, so the rule never
+// allows), and on a deny or reset rule the whole side matches any address.
+// An unknown country never silently widens what an allow rule lets through
+// or narrows what a deny rule stops.
+func (c *compiler) addrExprs(names []string, negate bool, field, action string) []string {
 	terms := c.addrTerms(names)
+	if slices.ContainsFunc(terms, func(t *addrTerm) bool { return t != nil && t.unresolved != "" }) {
+		if action != "allow" {
+			return []string{""}
+		}
+		if negate {
+			return nil
+		}
+		terms = slices.DeleteFunc(terms, func(t *addrTerm) bool { return t.unresolved != "" })
+		if len(terms) == 0 {
+			return nil
+		}
+	}
 	if !negate {
 		out := make([]string, len(terms))
 		for i, t := range terms {
@@ -1260,15 +1321,22 @@ func (c *compiler) geoSets(b *strings.Builder, geo GeoSource) {
 		c.res.GeoSets[cc] = set
 		fmt.Fprintf(b, "\tset %s {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tcomment \"country:%s\"\n\t}\n\n", set, cc)
 		var rs []geoip.Range
+		ok := false
 		if geo != nil {
-			rs = geo.Ranges(cc)
+			rs, ok = geo.Resolve(cc)
+		}
+		if !ok {
+			c.geoUnresolved[cc] = true
+			c.res.GeoUnresolved = append(c.res.GeoUnresolved, cc)
+			why := "there is no usable country database"
+			if p, isP := geo.(interface{ Partial() bool }); geo != nil && isP && p.Partial() {
+				why = "the country database in use is partial and doesn't list it"
+			}
+			c.res.Warnings = append(c.res.Warnings, fmt.Sprintf("country:%s: %s, so rules naming it fail closed: allow rules don't match it, deny and reset rules match any address on that side", cc, why))
+			continue
 		}
 		if len(rs) == 0 {
-			if geo == nil {
-				c.res.Warnings = append(c.res.Warnings, fmt.Sprintf("country:%s: there is no country database yet, so rules naming countries match no address (request geoip update)", cc))
-			} else {
-				c.res.Warnings = append(c.res.Warnings, fmt.Sprintf("country:%s: the country database has no addresses for it, so rules naming it match no address", cc))
-			}
+			c.res.Warnings = append(c.res.Warnings, fmt.Sprintf("country:%s: the country database has no addresses for it, so rules naming it match no address", cc))
 			continue
 		}
 		for i := 0; i < len(rs); i += geoChunk {

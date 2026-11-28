@@ -225,6 +225,14 @@ function renderBars() {
       state.me.config_edit ? h("span", { class: "buttons" }, h("button", { class: "primary", onclick: commitDialog }, "Commit…")) : null,
     );
     pend.classList.remove("hidden");
+  } else if ((st.geo_degraded || []).length) {
+    // Rules name countries the database can't resolve: enforced fail closed.
+    pend.replaceChildren(
+      h("strong", { class: "action-deny" }, "Country policy degraded"),
+      h("span", {}, `${st.geo_degraded.map((c) => "country:" + c).join(", ")} can't be resolved, so rules naming them are enforced fail closed: allow rules don't match them; deny and reset rules match any address on that side. `,
+        h("a", { href: "#ips" }, "Geo-IP and AS data")),
+    );
+    pend.classList.remove("hidden");
   } else if (st.uncommitted_changes) {
     pend.replaceChildren(
       h("strong", {}, "Uncommitted changes"),
@@ -2175,7 +2183,11 @@ async function geoPanel() {
   lookupIn.addEventListener("keydown", (e) => { if (e.key === "Enter") lookup(); });
   const lc = g.last_check || {};
   const checked = !!lc.time && !lc.time.startsWith("0001");
+  const unresolved = g.unresolved || [];
   return h("section", { class: "panel" }, h("h2", {}, "Geo-IP and AS data"),
+    unresolved.length ? h("div", { class: "notice warn" }, h("strong", {}, "Country policy degraded: "),
+      `${unresolved.map((c) => "country:" + c).join(", ")} can't be resolved (${g.state === "partial" ? "the database in use is a partial import" : "no usable country database"}). Rules naming them are enforced fail closed: allow rules don't match them; deny and reset rules match any address on that side. Commits naming them are refused until a database that resolves them is installed.`) : null,
+    g.state === "partial" && !unresolved.length ? h("p", { class: "muted small" }, "The country database in use is a partial import: countries it doesn't list can't be used in rules.") : null,
     h("div", { class: "cards" },
       card("Country database", g.available ? m.month : "none", g.available ? `${(m.rows || 0).toLocaleString()} IPv4 ranges, ${m.countries} countries (${m.origin}, ${g.age_days} days old)` : "request geoip update"),
       card("AS database", asn.available ? am.month : "none", asn.available ? `${(am.rows || 0).toLocaleString()} IPv4 ranges, ${(am.asns || 0).toLocaleString()} ASes (${am.origin}, ${asn.age_days} days old)` : "logs show no AS until there is one"),

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -42,7 +43,9 @@ type geoipStatus struct {
 		} `json:"meta"`
 		AgeDays int `json:"age_days"`
 	} `json:"asn"`
-	Attribution string `json:"attribution"`
+	Attribution string   `json:"attribution"`
+	State       string   `json:"state"`
+	Unresolved  []string `json:"unresolved"`
 }
 
 func printGeoIP(out []byte) error {
@@ -51,11 +54,23 @@ func printGeoIP(out []byte) error {
 		return err
 	}
 	if !st.Available {
-		fmt.Println("country database: none yet (request geoip update, or fwctl geoip import FILE as root)")
+		fmt.Println("country database: none usable (request geoip update, or fwctl geoip import FILE as root)")
 	} else {
 		m := st.Meta
-		fmt.Printf("country database: DB-IP country lite %s (%s %s, %d days ago), %d IPv4 ranges in %d countries\n",
-			m.Month, m.Origin, m.Installed.Local().Format("2006-01-02"), st.AgeDays, m.Rows, m.Countries)
+		partial := ""
+		if st.State == "partial" {
+			partial = ", PARTIAL: countries it doesn't list are unknown"
+		}
+		fmt.Printf("country database: DB-IP country lite %s (%s %s, %d days ago), %d IPv4 ranges in %d countries%s\n",
+			m.Month, m.Origin, m.Installed.Local().Format("2006-01-02"), st.AgeDays, m.Rows, m.Countries, partial)
+	}
+	if len(st.Unresolved) > 0 {
+		cc := make([]string, len(st.Unresolved))
+		for i, c := range st.Unresolved {
+			cc[i] = "country:" + c
+		}
+		fmt.Printf("DEGRADED:         %s can't be resolved; rules naming them are enforced fail closed\n", strings.Join(cc, ", "))
+		fmt.Println("                  (allow rules don't match them; deny and reset rules match any address on that side)")
 	}
 	if !st.ASN.Available {
 		fmt.Println("AS database:      none yet; logs show no AS until there is one")

@@ -171,7 +171,7 @@ func (d *Daemon) slowParts() *slowMetrics {
 			s.dec = d.Decryption()
 			d.mu.Lock()
 			if age, ok, inUse, asnAge, have := d.geoMetricsLocked(); have {
-				s.geo = &metrics.GeoIP{AgeSeconds: age, LastUpdateOK: ok, CountriesInUse: inUse, ASNAgeSeconds: asnAge}
+				s.geo = &metrics.GeoIP{AgeSeconds: age, LastUpdateOK: ok, CountriesInUse: inUse, ASNAgeSeconds: asnAge, Unresolved: len(d.geoUnresolved)}
 			}
 			d.mu.Unlock()
 			s.status, s.stErr = d.Status()

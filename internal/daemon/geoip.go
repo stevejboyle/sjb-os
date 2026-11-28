@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,15 +72,21 @@ const geoCheckFile = "check.json"
 // SetGeoIP sets where the country and AS databases live and loads the ones
 // in use. client (nil: a default) downloads new months.
 func (d *Daemon) SetGeoIP(store geoip.Store, client *http.Client) {
-	db, err := store.Current()
-	if err != nil {
-		d.log.Warn("country database unreadable; country rules match no address until it is replaced", "err", err)
-		db = nil
+	db, problems := store.Current()
+	for _, err := range problems {
+		if db != nil {
+			d.log.Warn("a country database copy is unusable; using the other (last known good)", "err", err, "using", db.Meta().Origin+" "+db.Meta().Month)
+		} else {
+			d.log.Error("country database unusable; rules naming countries are enforced fail closed until a usable one is installed", "err", err)
+		}
 	}
 	asn, err := store.CurrentASN()
 	if err != nil {
-		d.log.Warn("AS database unreadable; logs show no AS until it is replaced", "err", err)
-		asn = nil
+		if asn != nil {
+			d.log.Warn("an AS database copy is unusable; using the other", "err", err)
+		} else {
+			d.log.Warn("AS database unusable; logs show no AS until it is replaced", "err", err)
+		}
 	}
 	var check GeoIPCheck
 	if data, err := os.ReadFile(filepath.Join(store.Local, geoCheckFile)); err == nil {
@@ -110,6 +117,12 @@ type GeoIPStatus struct {
 	InUse       []GeoCountry `json:"in_use"` // countries the running rules use
 	ASN         ASNStatus    `json:"asn"`    // the AS database (logs)
 	Attribution string       `json:"attribution"`
+	// State is the country database's: ok (full), partial (an import
+	// listing only some countries) or unavailable.
+	State string `json:"state"`
+	// Unresolved are countries the rules in force name that the database
+	// can't resolve: those rules are enforced fail closed.
+	Unresolved []string `json:"unresolved"`
 }
 
 // ASNStatus describes the AS database.
@@ -130,7 +143,10 @@ type GeoCountry struct {
 func (d *Daemon) GeoIP() GeoIPStatus {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	st := GeoIPStatus{Attribution: geoip.Attribution, AutoUpdate: true, InUse: []GeoCountry{}}
+	st := GeoIPStatus{Attribution: geoip.Attribution, AutoUpdate: true, InUse: []GeoCountry{}, State: d.geoStateLocked(), Unresolved: slices.Clone(d.geoUnresolved)}
+	if st.Unresolved == nil {
+		st.Unresolved = []string{}
+	}
 	if d.running != nil {
 		st.AutoUpdate = d.running.System.GeoIPAutoUpdateOn()
 	}
@@ -187,9 +203,9 @@ func (d *Daemon) installGeoLocked(db *geoip.DB) error {
 	if err := d.geo.store.Install(db); err != nil {
 		return fmt.Errorf("saving the country database: %w", err)
 	}
-	loaded, err := d.geo.store.Current()
-	if err != nil {
-		return err
+	loaded, problems := d.geo.store.Current()
+	if loaded == nil {
+		return errors.Join(problems...)
 	}
 	d.geo.db = loaded
 	d.publishGeoLocked()
@@ -384,4 +400,51 @@ func (d *Daemon) geoMetricsLocked() (age float64, ok bool, inUse int, asnAge *fl
 		inUse = len(compiler.UsedCountries(d.running))
 	}
 	return age, ok, inUse, asnAge, true
+}
+
+// noteGeoLocked records which countries the ruleset just applied compiled
+// fail closed, and logs a change.
+func (d *Daemon) noteGeoLocked(res *compiler.Result) {
+	if slices.Equal(d.geoUnresolved, res.GeoUnresolved) {
+		return
+	}
+	if len(res.GeoUnresolved) > 0 {
+		d.log.Warn("country policy degraded: rules naming these countries are enforced fail closed (allow rules don't match them; deny and reset rules match any address on that side) until a database that resolves them is installed",
+			"countries", countryList(res.GeoUnresolved), "why", d.geoStateReasonLocked())
+	} else if len(d.geoUnresolved) > 0 {
+		d.log.Info("country policy restored: every country the rules name resolves again", "countries", countryList(d.geoUnresolved))
+	}
+	d.geoUnresolved = slices.Clone(res.GeoUnresolved)
+}
+
+// countryList renders codes as "country:CN, country:RU".
+func countryList(ccs []string) string {
+	out := make([]string, len(ccs))
+	for i, cc := range ccs {
+		out[i] = "country:" + cc
+	}
+	return strings.Join(out, ", ")
+}
+
+// geoState says what the country database in use is: "ok" (full),
+// "partial" (an import listing only some countries) or "unavailable".
+// Callers hold d.mu.
+func (d *Daemon) geoStateLocked() string {
+	switch {
+	case d.geo == nil || d.geo.db == nil:
+		return "unavailable"
+	case d.geo.db.Partial():
+		return "partial"
+	}
+	return "ok"
+}
+
+func (d *Daemon) geoStateReasonLocked() string {
+	switch d.geoStateLocked() {
+	case "unavailable":
+		return "no usable country database"
+	case "partial":
+		return "the database in use is a partial import"
+	}
+	return "the database doesn't resolve them"
 }

@@ -233,3 +233,46 @@ func TestFetchSizeCap(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestResolveAndPartial(t *testing.T) {
+	db, err := Parse(strings.NewReader("8.8.8.0,8.8.8.255,US\n"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !db.Partial() {
+		t.Fatal("a two-line import isn't marked partial")
+	}
+	if rs, ok := db.Resolve("us"); !ok || len(rs) != 1 {
+		t.Errorf("listed country: %v %v", rs, ok)
+	}
+	if _, ok := db.Resolve("CN"); ok {
+		t.Error("a partial database resolved a country it doesn't list")
+	}
+	var none *DB
+	if _, ok := none.Resolve("US"); ok {
+		t.Error("no database resolved a country")
+	}
+	// A full database knows every country: one it doesn't list is empty.
+	full := build(map[string][]Range{"US": {{1, 2}}}, Meta{})
+	if _, ok := full.Resolve("AQ"); !ok {
+		t.Error("a full database didn't resolve an unlisted country as empty")
+	}
+
+	// A copy saved before 0.9.17-r02 has no partial flag: an imported one
+	// that isn't complete loads as partial; anything else is refused.
+	dir := t.TempDir()
+	db.meta.Partial, db.meta.Origin = false, "imported"
+	if err := db.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(dir); err != nil || !got.Partial() {
+		t.Errorf("legacy import: %v %v", got, err)
+	}
+	db.meta.Origin = "downloaded"
+	if err := db.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir); err == nil {
+		t.Error("an incomplete database marked full was loaded")
+	}
+}

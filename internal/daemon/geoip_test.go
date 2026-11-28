@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,16 +32,20 @@ func TestGeoIPImportRefreshesWithoutRevision(t *testing.T) {
 	if err := d.SetCandidate(withGeoRule(t)); err != nil {
 		t.Fatal(err)
 	}
-	res, err := d.Commit("steve", "geo", 0)
-	if err != nil {
+	// Without a database, a commit naming a country is refused: it would
+	// depend on data that can't be resolved.
+	if _, err := d.Commit("steve", "geo", 0); err == nil || !strings.Contains(err.Error(), "can't resolve") {
+		t.Fatalf("commit without a database: %v", err)
+	}
+	if strings.Contains(f.Last(), "geo_cn") {
+		t.Fatal("a refused commit was applied")
+	}
+	// An import (partial: two countries) that lists CN resolves it.
+	if _, err := d.ImportGeoIP(accounts.Root, []byte("1.0.1.0,1.0.3.255,CN\n8.8.8.0,8.8.8.255,US\n")); err != nil {
 		t.Fatal(err)
 	}
-	warned := false
-	for _, w := range res.Warnings {
-		warned = warned || strings.Contains(w, "no country database yet")
-	}
-	if !warned || !strings.Contains(f.Last(), "set geo_cn {") || strings.Contains(f.Last(), "add element inet ngfw geo_cn") {
-		t.Fatalf("commit without a database: warnings %v", res.Warnings)
+	if _, err := d.Commit("steve", "geo", 0); err != nil {
+		t.Fatal(err)
 	}
 	revs, _ := d.Revisions()
 	policy := d.policy
@@ -138,4 +143,98 @@ func newAt(t *testing.T, dir string) (*Daemon, *nft.Fake) {
 	}
 	f := &nft.Fake{}
 	return New(st, reg, f, &conntrack.Fake{}, slog.New(slog.NewTextHandler(io.Discard, nil))), f
+}
+
+// withNegatedAllow adds an allow rule for "everything except the US"
+// before the lab rules: with US unresolved it must match nothing.
+func withNegatedAllow(t *testing.T) []byte {
+	s := string(lab(t))
+	return []byte(strings.Replace(s, "rules:\n", "rules:\n  - name: not-us\n    from: [users]\n    source: [country:US]\n    source_negate: true\n    action: allow\n", 1))
+}
+
+func TestGeoStartupWithoutDatabaseFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	d, _ := setupAt(t, dir)
+	root := t.TempDir()
+	stor := geoip.Store{Shipped: filepath.Join(root, "share"), Local: filepath.Join(root, "var")}
+	d.SetGeoIP(stor, nil)
+	if _, err := d.ImportGeoIP(accounts.Root, []byte("8.8.8.0,8.8.8.255,US\n1.0.1.0,1.0.3.255,CN\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetCandidate(withNegatedAllow(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Commit("steve", "not-us", 0); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := d.Status(); len(st.GeoDegraded) != 0 {
+		t.Fatalf("degraded with a database: %v", st.GeoDegraded)
+	}
+
+	// The database is damaged while ngfwd is down; nothing else exists.
+	os.WriteFile(filepath.Join(stor.Local, "countries-v4.txt.gz"), []byte("not gzip"), 0o644)
+	d2, f2 := newAt(t, dir)
+	d2.SetGeoIP(stor, nil)
+	if err := d2.Start(); err != nil {
+		t.Fatalf("startup must not fail on a missing database: %v", err)
+	}
+	applied := f2.Last()
+	if strings.Contains(applied, `comment "rule:not-us"`) || !strings.Contains(applied, `# rule "not-us" matches nothing: country:US is unresolved (fail closed)`) {
+		t.Fatalf("the negated allow rule wasn't compiled fail closed:\n%s", applied)
+	}
+	st, _ := d2.Status()
+	g := d2.GeoIP()
+	if strings.Join(st.GeoDegraded, ",") != "US" || g.State != "unavailable" || strings.Join(g.Unresolved, ",") != "US" {
+		t.Errorf("degraded state not reported: status %v, geoip %s %v", st.GeoDegraded, g.State, g.Unresolved)
+	}
+	// While degraded, commits naming the country are refused...
+	d2.SetCandidate(withNegatedAllow(t))
+	if _, err := d2.Commit("steve", "again", 0); err == nil {
+		t.Error("commit accepted while the country can't be resolved")
+	}
+	// ...and a database that resolves it restores the rule.
+	if _, err := d2.ImportGeoIP(accounts.Root, []byte("8.8.8.0,8.8.8.255,US\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f2.Last(), `ip saddr != @geo_us`) {
+		t.Errorf("the rule wasn't restored after recovery:\n%s", f2.Last())
+	}
+	if st, _ := d2.Status(); len(st.GeoDegraded) != 0 {
+		t.Errorf("still degraded after recovery: %v", st.GeoDegraded)
+	}
+}
+
+func TestGeoDamagedLocalFallsBackToShipped(t *testing.T) {
+	root := t.TempDir()
+	stor := geoip.Store{Shipped: filepath.Join(root, "share"), Local: filepath.Join(root, "var")}
+	shipped, err := geoip.Parse(strings.NewReader("8.8.8.0,8.8.8.255,US\n"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shipped.SetMeta("2026-10", "shipped", time.Now())
+	if err := shipped.Save(stor.Shipped); err != nil {
+		t.Fatal(err)
+	}
+	local, _ := geoip.Parse(strings.NewReader("8.8.8.0,8.8.8.255,US\n1.0.1.0,1.0.3.255,CN\n"), false)
+	local.SetMeta("2026-11", "imported", time.Now())
+	if err := stor.Install(local); err != nil {
+		t.Fatal(err)
+	}
+	if db, probs := stor.Current(); db == nil || db.Meta().Month != "2026-11" || len(probs) != 0 {
+		t.Fatalf("newer local copy: %v %v", db, probs)
+	}
+	// Flip a byte: the checksum catches it, and the shipped copy is used.
+	p := filepath.Join(stor.Local, "countries-v4.txt.gz")
+	b, _ := os.ReadFile(p)
+	b[len(b)/2] ^= 0xff
+	os.WriteFile(p, b, 0o644)
+	db, probs := stor.Current()
+	if db == nil || db.Meta().Month != "2026-10" || len(probs) != 1 || !strings.Contains(probs[0].Error(), "damaged") {
+		t.Fatalf("damaged local copy: %v %v", db, probs)
+	}
+	d, _ := setup(t)
+	d.SetGeoIP(stor, nil)
+	if g := d.GeoIP(); g.Meta.Month != "2026-10" || g.Meta.Origin != "shipped" {
+		t.Errorf("the daemon didn't fall back to the shipped copy: %+v", g.Meta)
+	}
 }

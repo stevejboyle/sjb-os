@@ -5,8 +5,8 @@
 #   203.0.113.10  -> CN
 #   198.51.100.10 -> US (routed through 203.0.113.10)
 # Checks:
-#   - a rule naming a country before there is a database: a commit warning
-#     and an empty set (the deny rule matches nothing)
+#   - a rule naming a country before there is a database: the commit is
+#     refused (it would depend on data that can't be resolved)
 #   - fwctl geoip import: the running ruleset gets the ranges with no new
 #     revision; geoip lookup and status
 #   - deny country:CN: CN blocked, US through
@@ -14,6 +14,10 @@
 #     through
 #   - a database refresh while traffic flows: no allowed connection fails,
 #     no blocked one gets through
+#   - fail closed: with each of allow, deny, negated allow and negated deny
+#     committed, ngfwd restarts with the database damaged (and none
+#     shipped): allow rules naming the country match nothing, deny rules
+#     match any source; status reports it; an import restores the rule
 # Linux only; needs root, nft, conntrack, curl and python3. Binaries from $BIN (./bin).
 set -uo pipefail
 
@@ -76,6 +80,21 @@ DENY_CN='  - name: deny-cn
     from: [internet]
     source: [country:CN]
     action: deny'
+ALLOW_CN='  - name: allow-cn
+    from: [internet]
+    to: [users]
+    source: [country:CN]
+    destination: [server]
+    service: [web]
+    action: allow'
+ALLOW_NOT_US='  - name: allow-not-us
+    from: [internet]
+    to: [users]
+    source: [country:US]
+    source_negate: true
+    destination: [server]
+    service: [web]
+    action: allow'
 US_ONLY='  - name: us-only
     from: [internet]
     source: [country:US]
@@ -101,16 +120,24 @@ in_fw ip route add 198.51.100.0/24 via 203.0.113.10
 mkdir -p "$WORK/www" && echo "sjb-geo-gate" >"$WORK/www/index.html"
 ip netns exec ngfw-users python3 -m http.server 80 --bind 0.0.0.0 --directory "$WORK/www" >/dev/null 2>&1 &
 PIDS+=($!)
-in_fw "$BIN/ngfwd" -state "$WORK/state" -socket "$SOCK" -users "$WORK/users.json" -roles "$WORK/roles.json" -web-users "$WORK/web-users" \
-	-unix-accounts=false -ips-dir "" -root "$WORK/root" -geoip-dir "$WORK/geoip" >>"$WORK/ngfwd.log" 2>&1 &
-PIDS+=($!)
-for _ in $(seq 50); do fw status >/dev/null 2>&1 && break; sleep 0.1; done
-sleep 1
+NGFWD=
+start_ngfwd() {
+	in_fw "$BIN/ngfwd" -state "$WORK/state" -socket "$SOCK" -users "$WORK/users.json" -roles "$WORK/roles.json" -web-users "$WORK/web-users" \
+		-unix-accounts=false -ips-dir "" -root "$WORK/root" -geoip-dir "$WORK/geoip" >>"$WORK/ngfwd.log" 2>&1 &
+	NGFWD=$!
+	PIDS+=($NGFWD)
+	for _ in $(seq 50); do fw status >/dev/null 2>&1 && break; sleep 0.1; done
+	sleep 1
+}
+start_ngfwd
 
-# 1. A country rule before there is a database.
-commit "$(config deny-cn "$DENY_CN" "$WEB_IN")" "deny CN, no database yet"
-check "commit warns there is no country database yet" grep -q 'country:CN: there is no country database yet' <<<"$COMMIT_OUT"
-check "without a database the CN set is empty, so CN gets through" test "$(get 203.0.113.10)" = sjb-geo-gate
+# 1. A country rule before there is a database: refused, nothing applied.
+fw load "$(config deny-cn "$DENY_CN" "$WEB_IN")" >/dev/null
+out=$(fw commit -m "deny CN, no database yet" 2>&1)
+check "a commit naming a country with no database is refused" grep -q "can't resolve" <<<"$out"
+check "the refused commit applied nothing (no CN set)" test -z "$(in_fw nft list set inet ngfw geo_cn 2>/dev/null)"
+fw geoip import "$WORK/test-db.csv" >/dev/null 2>&1
+commit "$WORK/deny-cn.yaml" "deny CN"
 
 # 2. Import: the running ruleset gets the ranges, no new revision.
 before=$(revisions)
@@ -144,6 +171,33 @@ done
 wait "$refresher"
 check "6 refreshes during 40 requests from each side: $ok allowed, $bad failed, $leak leaked" test "$bad" = 0 -a "$leak" = 0
 check "still no new revision after the refreshes" test "$(revisions)" = "$before"
+
+# 6. Fail closed: each kind of rule committed with the database, then
+# ngfwd restarted with it damaged (no shipped copy here either).
+state() { [[ -n $1 ]] && echo through || echo blocked; }
+degrade_case() { # NAME CONFIG WANT_US WANT_CN (before) DEG_US DEG_CN (degraded)
+	local name=$1 cfg=$2
+	commit "$cfg" "$name"
+	local us cn
+	us=$(get 198.51.100.10); cn=$(get 203.0.113.10)
+	check "$name with the database: US ${3}, CN ${4}" test "$(state "$us")" = "$3" -a "$(state "$cn")" = "$4"
+	kill "$NGFWD"; wait "$NGFWD" 2>/dev/null
+	cp "$WORK/geoip/countries-v4.txt.gz" "$WORK/good-db.gz"
+	printf 'damaged' >"$WORK/geoip/countries-v4.txt.gz"
+	start_ngfwd
+	us=$(get 198.51.100.10); cn=$(get 203.0.113.10)
+	check "$name, database damaged at startup: US ${5}, CN ${6} (fail closed)" test "$(state "$us")" = "$5" -a "$(state "$cn")" = "$6"
+	check "$name: show status reports the degraded countries" grep -q '"geo_degraded"' <<<"$(fw status)"
+	check "$name: show geoip says DEGRADED" grep -q 'DEGRADED' <<<"$(fw geoip)"
+	fw geoip import "$WORK/test-db.csv" >/dev/null 2>&1
+	us=$(get 198.51.100.10); cn=$(get 203.0.113.10)
+	check "$name after an import: US ${3}, CN ${4} again" test "$(state "$us")" = "$3" -a "$(state "$cn")" = "$4"
+	check "$name: no longer degraded" test -z "$(fw status | grep geo_degraded)"
+}
+degrade_case "positive allow (allow-cn)" "$(config allow-cn "$ALLOW_CN")" blocked through blocked blocked
+degrade_case "positive deny (deny-cn)" "$(config deny-cn2 "$DENY_CN" "$WEB_IN")" through blocked blocked blocked
+degrade_case "negated allow (allow-not-us)" "$(config allow-not-us "$ALLOW_NOT_US")" blocked through blocked blocked
+degrade_case "negated deny (us-only)" "$(config us-only2 "$US_ONLY" "$WEB_IN")" through blocked blocked blocked
 
 echo
 if (( FAILS > 0 )); then echo "GEO GATE: $FAILS check(s) failed"; exit 1; fi

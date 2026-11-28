@@ -329,4 +329,7 @@ type GeoIP struct {
 	CountriesInUse int     `json:"countries_in_use"`
 	// ASNAgeSeconds is the AS database's age (nil when there is none).
 	ASNAgeSeconds *float64 `json:"asn_age_seconds,omitempty"`
+	// Unresolved is how many countries the rules in force name that the
+	// database can't resolve (those rules are enforced fail closed).
+	Unresolved int `json:"unresolved"`
 }

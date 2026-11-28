@@ -69,6 +69,13 @@ type Meta struct {
 	Countries int       `json:"countries,omitempty"`
 	ASNs      int       `json:"asns,omitempty"` // the AS database
 	Installed time.Time `json:"installed"`
+	// Partial marks an imported database smaller than a full one (a test
+	// file, or a few countries): a country it doesn't list is unknown,
+	// not empty. A full database lists every country that has addresses.
+	Partial bool `json:"partial,omitempty"`
+	// DataSHA256 is the hash of the saved data file, checked on load so a
+	// damaged copy is never used (empty in copies saved before 0.9.17-r02).
+	DataSHA256 string `json:"data_sha256,omitempty"`
 }
 
 // DB is a loaded database.
@@ -93,6 +100,25 @@ func (db *DB) Ranges(cc string) []Range {
 	}
 	return db.ranges[strings.ToUpper(cc)]
 }
+
+// Resolve returns a country's ranges and whether they are known. A full
+// database knows every country: one it doesn't list has no addresses. A
+// partial one knows only the countries it lists, and without a database
+// nothing is known. Security rules never treat an unknown country as
+// empty (see the compiler's fail-closed handling).
+func (db *DB) Resolve(cc string) ([]Range, bool) {
+	if db == nil {
+		return nil, false
+	}
+	rs := db.ranges[strings.ToUpper(cc)]
+	if db.meta.Partial {
+		return rs, len(rs) > 0
+	}
+	return rs, true
+}
+
+// Partial reports whether the database lists only some countries.
+func (db *DB) Partial() bool { return db != nil && db.meta.Partial }
 
 // Countries returns how many ranges each country has.
 func (db *DB) Countries() map[string]int {
@@ -194,12 +220,11 @@ func Parse(r io.Reader, strict bool) (*DB, error) {
 	if rows == 0 {
 		return nil, errors.New("geoip: no IPv4 rows")
 	}
-	if strict {
-		if rows < MinRows || len(raw) < MinCountries || len(raw["US"]) == 0 {
-			return nil, fmt.Errorf("geoip: %d IPv4 rows in %d countries: not a complete database", rows, len(raw))
-		}
+	full := rows >= MinRows && len(raw) >= MinCountries && len(raw["US"]) > 0
+	if strict && !full {
+		return nil, fmt.Errorf("geoip: %d IPv4 rows in %d countries: not a complete database", rows, len(raw))
 	}
-	return build(raw, Meta{Source: Source, SHA256: hex.EncodeToString(sum[:]), Rows: rows}), nil
+	return build(raw, Meta{Source: Source, SHA256: hex.EncodeToString(sum[:]), Rows: rows, Partial: !full}), nil
 }
 
 // File names in a database directory.
@@ -232,6 +257,8 @@ func (db *DB) Save(dir string) error {
 	if err := gz.Close(); err != nil {
 		return err
 	}
+	sum := sha256.Sum256(buf.Bytes())
+	db.meta.DataSHA256 = hex.EncodeToString(sum[:])
 	if err := writeAtomic(filepath.Join(dir, dataFile), buf.Bytes()); err != nil {
 		return err
 	}
@@ -239,12 +266,48 @@ func (db *DB) Save(dir string) error {
 	return writeAtomic(filepath.Join(dir, metaFile), append(m, '\n'))
 }
 
+// writeAtomic writes path through a temporary file, synced before the
+// rename, so a crash leaves the old file or the new one, never a torn one.
 func writeAtomic(path string, data []byte) error {
 	tmp := path + ".new"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.Write(data)
+	if serr := f.Sync(); err == nil {
+		err = serr
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+// checkData verifies a saved data file against its meta's hash.
+func checkData(path, want string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if want != "" {
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != want {
+			return nil, fmt.Errorf("%s: damaged (checksum mismatch)", path)
+		}
+	}
+	return data, nil
 }
 
 // ReadMeta reads only a directory's description.
@@ -263,12 +326,11 @@ func Load(dir string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(filepath.Join(dir, dataFile))
+	data, err := checkData(filepath.Join(dir, dataFile), meta.DataSHA256)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("geoip %s: %w", dir, err)
 	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
+	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("geoip %s: %w", dir, err)
 	}
@@ -289,7 +351,28 @@ func Load(dir string) (*DB, error) {
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("geoip %s: %w", dir, err)
 	}
-	return build(raw, meta), nil
+	db := build(raw, meta)
+	if err := db.validate(); err != nil {
+		return nil, fmt.Errorf("geoip %s: %w", dir, err)
+	}
+	return db, nil
+}
+
+// validate checks a loaded database is what its meta says: some ranges,
+// and, unless marked partial, a full set of countries.
+func (db *DB) validate() error {
+	if len(db.index) == 0 {
+		return errors.New("no ranges")
+	}
+	if !db.meta.Partial && (len(db.ranges) < MinCountries || len(db.ranges["US"]) == 0) {
+		// Imports saved before 0.9.17-r02 carry no partial flag.
+		if db.meta.Origin == "imported" {
+			db.meta.Partial = true
+			return nil
+		}
+		return fmt.Errorf("%d countries: not a complete database", len(db.ranges))
+	}
+	return nil
 }
 
 // Store is where databases live: the copy shipped with SJB-OS and the one
@@ -300,13 +383,38 @@ type Store struct {
 	Local   string // var/lib/sjb-os/geoip
 }
 
-// Current loads the database in use (nil, nil when there is none).
-func (s Store) Current() (*DB, error) {
-	dir := s.currentDir()
-	if dir == "" {
-		return nil, nil
+// Current loads the database in use: the newer month of the two copies
+// (the local one on a tie) that loads and validates in full, falling back
+// to the other, the last known good. It returns nil only when neither
+// loads; problems lists each copy that failed (a damaged local copy is
+// reported even when the shipped one is used instead).
+func (s Store) Current() (db *DB, problems []error) {
+	for _, dir := range s.candidates(ReadMeta) {
+		d, err := Load(dir)
+		if err == nil {
+			return d, problems
+		}
+		problems = append(problems, err)
 	}
-	return Load(dir)
+	return nil, problems
+}
+
+// candidates lists the directories with a readable meta, the one to try
+// first (newer month, local on a tie) first.
+func (s Store) candidates(meta func(string) (Meta, error)) []string {
+	first := s.newerDir(meta)
+	if first == "" {
+		return nil
+	}
+	out := []string{first}
+	other := s.Local
+	if first == s.Local {
+		other = s.Shipped
+	}
+	if _, err := meta(other); err == nil {
+		out = append(out, other)
+	}
+	return out
 }
 
 // CurrentMeta describes the database in use without loading it.

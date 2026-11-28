@@ -417,9 +417,16 @@ func TestTrunkDropsUntagged(t *testing.T) {
 	}
 }
 
+// fakeGeo is a full database: a country it doesn't list has no addresses.
 type fakeGeo map[string][]geoip.Range
 
-func (f fakeGeo) Ranges(cc string) []geoip.Range { return f[cc] }
+func (f fakeGeo) Resolve(cc string) ([]geoip.Range, bool) { return f[cc], true }
+
+// partialGeo is a partial import: a country it doesn't list is unknown.
+type partialGeo map[string][]geoip.Range
+
+func (f partialGeo) Resolve(cc string) ([]geoip.Range, bool) { return f[cc], len(f[cc]) > 0 }
+func (f partialGeo) Partial() bool                           { return true }
 
 func TestCountrySets(t *testing.T) {
 	c := base()
@@ -479,10 +486,98 @@ func TestCountrySets(t *testing.T) {
 	if got := strings.Join(UsedCountries(c), " "); got != "CN KP US" {
 		t.Errorf("UsedCountries %q", got)
 	}
-	// No database at all: empty sets, a warning, rules still compile.
+	if len(res.GeoUnresolved) != 0 {
+		t.Errorf("a full database resolves every country: %v", res.GeoUnresolved)
+	}
+	// No database at all: every country unresolved, rules compiled fail
+	// closed (TestGeoFailClosed has the details).
 	res, err = CompileWith(c, nil, Options{})
-	if err != nil || res.GeoElements != "" || !slicesContains(res.Warnings, "there is no country database yet") {
-		t.Errorf("no database: %v %q %v", err, res.GeoElements, res.Warnings)
+	if err != nil || res.GeoElements != "" || strings.Join(res.GeoUnresolved, " ") != "CN KP US" || !slicesContains(res.Warnings, "there is no usable country database") {
+		t.Errorf("no database: %v %q %v %v", err, res.GeoElements, res.GeoUnresolved, res.Warnings)
+	}
+}
+
+// TestGeoFailClosed: a country the database can't resolve never widens an
+// allow rule or narrows a deny rule, whether the side is negated or not,
+// named directly or through a static group, alone or mixed with addresses.
+func TestGeoFailClosed(t *testing.T) {
+	us := []geoip.Range{{Start: 0x08080800, End: 0x080808ff}}
+	cases := []struct {
+		name string
+		geo  GeoSource
+		rule config.Rule
+		want []string // lines with comment "rule:r" (in any order); none: matches nothing
+		none bool
+	}{
+		{name: "missing db, positive allow", rule: config.Rule{Source: []string{"country:US"}, Action: "allow"}, none: true},
+		{name: "missing db, positive deny", rule: config.Rule{Source: []string{"country:US"}, Action: "deny"},
+			want: []string{`counter drop comment "rule:r"`}},
+		{name: "missing db, negated allow", rule: config.Rule{Source: []string{"country:US"}, SourceNegate: true, Action: "allow"}, none: true},
+		{name: "missing db, negated deny", rule: config.Rule{Source: []string{"country:US"}, SourceNegate: true, Action: "deny"},
+			want: []string{`counter drop comment "rule:r"`}},
+		{name: "missing db, negated reset on destination", rule: config.Rule{Destination: []string{"country:US"}, DestinationNegate: true, Action: "reset"},
+			want: []string{`meta l4proto tcp counter reject with tcp reset comment "rule:r"`, `counter reject with icmpx type admin-prohibited comment "rule:r"`}},
+		{name: "missing db, mixed allow keeps the addresses", rule: config.Rule{Source: []string{"country:US", "h1"}, Action: "allow"},
+			want: []string{`ip saddr 10.0.0.1 counter accept comment "rule:r"`}},
+		{name: "missing db, mixed negated allow", rule: config.Rule{Source: []string{"country:US", "h1"}, SourceNegate: true, Action: "allow"}, none: true},
+		{name: "missing db, mixed deny becomes any", rule: config.Rule{Source: []string{"country:US", "h1"}, Action: "deny"},
+			want: []string{`counter drop comment "rule:r"`}},
+		{name: "missing db, group allow", rule: config.Rule{Source: []string{"geo-grp"}, Action: "allow"},
+			want: []string{`ip saddr 10.0.0.1 counter accept comment "rule:r"`}},
+		{name: "missing db, negated group deny", rule: config.Rule{Destination: []string{"geo-grp"}, DestinationNegate: true, Action: "deny"},
+			want: []string{`counter drop comment "rule:r"`}},
+		{name: "partial db without the country, deny", geo: partialGeo{"CN": us}, rule: config.Rule{Source: []string{"country:US"}, Action: "deny"},
+			want: []string{`counter drop comment "rule:r"`}},
+		{name: "partial db without the country, negated allow", geo: partialGeo{"CN": us}, rule: config.Rule{Source: []string{"country:US"}, SourceNegate: true, Action: "allow"}, none: true},
+		{name: "partial db with the country", geo: partialGeo{"US": us}, rule: config.Rule{Source: []string{"country:US"}, SourceNegate: true, Action: "allow"},
+			want: []string{`ip saddr != @geo_us counter accept comment "rule:r"`}},
+		{name: "full db, country with no addresses (known empty)", geo: fakeGeo{"CN": us}, rule: config.Rule{Source: []string{"country:US"}, Action: "deny"},
+			want: []string{`ip saddr @geo_us counter drop comment "rule:r"`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base()
+			c.AddressGroups = append(c.AddressGroups, config.AddressGroup{Name: "geo-grp", Static: []string{"country:US", "h1"}})
+			tc.rule.Name = "r"
+			c.Rules = []config.Rule{tc.rule}
+			res, err := CompileWith(c, nil, Options{Geo: tc.geo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, l := range strings.Split(res.Ruleset, "\n") {
+				if strings.Contains(l, `comment "rule:r"`) {
+					got = append(got, strings.TrimSpace(l))
+				}
+			}
+			if tc.none {
+				if len(got) != 0 {
+					t.Errorf("want no rule, got %q", got)
+				}
+				if !strings.Contains(res.Ruleset, `# rule "r" matches nothing: country:US is unresolved (fail closed)`) {
+					t.Error("no fail-closed note in the ruleset")
+				}
+			} else if len(got) != len(tc.want) {
+				t.Errorf("got %q, want lines ending %q", got, tc.want)
+			} else {
+				for i, w := range tc.want {
+					if !strings.HasSuffix(got[i], w) {
+						t.Errorf("line %d: %q, want it to end %q", i, got[i], w)
+					}
+				}
+			}
+			resolved := tc.geo != nil && !strings.HasPrefix(tc.name, "partial db without")
+			if !resolved {
+				for _, l := range got {
+					if strings.Contains(l, "@geo_") {
+						t.Errorf("an unresolved country's empty set is matched: %q", l)
+					}
+				}
+			}
+			if resolved != (len(res.GeoUnresolved) == 0) {
+				t.Errorf("GeoUnresolved %v", res.GeoUnresolved)
+			}
+		})
 	}
 }
 

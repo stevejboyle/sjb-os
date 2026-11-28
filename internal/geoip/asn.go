@@ -314,14 +314,22 @@ func LoadASN(dir string) (*ASNDB, error) {
 	return buildASN(rs, names, meta), nil
 }
 
-// CurrentASN loads the AS database in use (nil, nil when there is none):
-// the newer month of the shipped and local copies, the local one on a tie.
+// CurrentASN loads the AS database in use: the newer month of the shipped
+// and local copies (the local one on a tie) that loads, falling back to
+// the other. A non-nil error with a database names a copy that failed.
 func (s Store) CurrentASN() (*ASNDB, error) {
-	dir := s.newerDir(ReadASNMeta)
-	if dir == "" {
-		return nil, nil
+	var problems []error
+	for _, dir := range s.candidates(ReadASNMeta) {
+		db, err := LoadASN(dir)
+		if err == nil && len(db.index) > 0 {
+			return db, errors.Join(problems...)
+		}
+		if err == nil {
+			err = fmt.Errorf("asn %s: no ranges", dir)
+		}
+		problems = append(problems, err)
 	}
-	return LoadASN(dir)
+	return nil, errors.Join(problems...)
 }
 
 // CurrentASNMeta describes the AS database in use without loading it.

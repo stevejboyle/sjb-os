@@ -591,6 +591,8 @@ func (s *server) status(w http.ResponseWriter, r *http.Request, _ *session, _ st
 		"running_revision":    st.Running,
 		"uncommitted_changes": st.Pending,
 		"confirm_by":          st.ConfirmBy,
+		"geo_degraded":        st.GeoDegraded,
+		"recovery":            st.Recovery,
 		"now":                 s.o.Now().UTC(),
 	}
 	if s.o.Upgrader != nil {

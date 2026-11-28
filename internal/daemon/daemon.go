@@ -105,6 +105,9 @@ type Daemon struct {
 	// geoLookup is the country and AS databases for the logs' lookups
 	// (GeoOf), kept apart from d.mu for the same reason.
 	geoLookup atomic.Pointer[geoDBs]
+	// geoUnresolved are the countries the ruleset in force names but
+	// couldn't resolve (compiled fail closed); guarded by d.mu.
+	geoUnresolved []string
 	// updates is the online update state (updates.go); nil without it.
 	updates atomic.Pointer[updatesState]
 	// ipsCodes are the running config's IPS exception codes (ips.go).
@@ -146,6 +149,9 @@ type Status struct {
 	// Recovery is set when live enforcement may not match the running
 	// revision; it says what failed and what to do.
 	Recovery string `json:"recovery,omitempty"`
+	// GeoDegraded lists countries the rules in force name that the country
+	// database can't resolve; those rules are enforced fail closed.
+	GeoDegraded []string `json:"geo_degraded,omitempty"`
 }
 
 // New builds a daemon. Call Start before serving.
@@ -506,6 +512,7 @@ func (d *Daemon) Start() error {
 	if err := d.nft.Apply(res.Script()); err != nil {
 		return err
 	}
+	d.noteGeoLocked(res)
 	d.sets = res.Sets
 	d.ifaddrSets, d.ifaddrFilled = res.IfAddrSets, nil
 	d.policy = policyOf(cfg)
@@ -681,7 +688,7 @@ func (d *Daemon) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	s := Status{Running: n, Pending: string(cand) != string(run), Recovery: d.recovery}
+	s := Status{Running: n, Pending: string(cand) != string(run), Recovery: d.recovery, GeoDegraded: slices.Clone(d.geoUnresolved)}
 	if d.pending != nil {
 		t := d.pending.deadline
 		s.ConfirmBy = &t
@@ -725,6 +732,13 @@ func (d *Daemon) commitLocked(data []byte, author, message string, confirm time.
 	res, err := compiler.CompileWith(cfg, d.snapshot(), d.compileOpts(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	// A commit never makes a rule depend on a country the database can't
+	// resolve. Only the automatic rollback of an unconfirmed commit
+	// (author "system") goes ahead: it compiles fail closed, which is
+	// safer than keeping an unconfirmed revision in force.
+	if len(res.GeoUnresolved) > 0 && author != "system" {
+		return nil, fmt.Errorf("%w: rules name %s, which the country database in use can't resolve (%s); nothing applied. Install a full database (request geoip update, or fwctl geoip import as root) or remove those countries", ErrInvalid, countryList(res.GeoUnresolved), d.geoStateReasonLocked())
 	}
 	frrRes := frr.Compile(cfg)
 	if d.frr.Available() {
@@ -779,6 +793,7 @@ func (d *Daemon) commitLocked(data []byte, author, message string, confirm time.
 		undo()
 		return nil, fmt.Errorf("apply failed, previous ruleset still active: %w", err)
 	}
+	d.noteGeoLocked(res)
 
 	// 3. Make it the running revision. If that can't be recorded, put the
 	// previous ruleset back so enforcement matches what is recorded.
@@ -879,7 +894,11 @@ func (d *Daemon) reapplyRunningLocked() error {
 	if err != nil {
 		return err
 	}
-	return d.nft.Apply(res.Script())
+	if err := d.nft.Apply(res.Script()); err != nil {
+		return err
+	}
+	d.noteGeoLocked(res)
+	return nil
 }
 
 // policyOf is a config's ruleset without tag set elements (they change
@@ -981,6 +1000,7 @@ func (d *Daemon) rollbackToNothingLocked() error {
 	if err := d.nft.Apply(res.Script()); err != nil {
 		return err
 	}
+	d.noteGeoLocked(res)
 	if err := d.store.SetRunning(0); err != nil {
 		if rerr := d.reapplyRunningLocked(); rerr != nil {
 			return fmt.Errorf("%v; and re-applying the unconfirmed revision failed: %v", err, rerr)
