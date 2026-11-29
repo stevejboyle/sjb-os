@@ -30,12 +30,42 @@ log() { echo "sjb-migrate: $*"; }
 # version_lt A B: A sorts before B (Debian version rules: 0.7.0-r01 < 0.8.0).
 version_lt() { dpkg --compare-versions "$1" lt "$2"; }
 
+# grow_fs DISK PART DEV: grow partition PART of DISK to the end of the disk
+# (growpart), then the filesystem on DEV into it (resize2fs). resize2fs runs
+# both when growpart grew the partition and when it says NOCHANGE: if an
+# earlier resize2fs failed after the partition grew, growpart has nothing
+# left to do but the filesystem still has room, and a retry must finish it
+# (0.9.18-r02). On a filesystem that already fills its partition resize2fs
+# does nothing. Returns 1, after logging the tool's own message, on a
+# growpart error (anything but NOCHANGE) or a resize2fs failure.
+grow_fs() {
+	local disk=$1 part=$2 dev=$3 out rc=0 grew=
+	out=$(growpart "/dev/$disk" "$part" 2>&1) || rc=$?
+	if ((rc == 0)); then
+		grew=1
+	elif [[ $out != *NOCHANGE* ]]; then
+		log "couldn't grow the root partition /dev/$disk $part (growpart exit $rc): $(tail -1 <<<"$out"); retry with \`request system disk grow\`"
+		return 1
+	fi
+	rc=0
+	out=$(resize2fs "$dev" 2>&1) || rc=$?
+	if ((rc != 0)); then
+		log "resize2fs $dev failed${grew:+ after the partition grew} (exit $rc): $(grep -v '^resize2fs [0-9]' <<<"$out" | tail -1); the partition is ready, retry with \`request system disk grow\`"
+		return 1
+	fi
+	[[ $out == *"Nothing to do"* ]] && return 0
+	local what="the filesystem, into a partition grown earlier"
+	[[ -n $grew ]] && what="partition and filesystem"
+	log "root filesystem grown to $(df -BG --output=size / 2>/dev/null | tail -1 | tr -d ' ')B ($what)"
+}
+
 # grow_root: fill the disk with the root partition and its filesystem when
-# the disk is bigger (enlarged in ESXi, 0.9.18). Only the root partition;
-# growpart says NOCHANGE when there is nothing to do. Never fails apply.
+# the disk is bigger (enlarged in ESXi, 0.9.18). Only the root partition.
+# Returns 1 when growing failed (grow_fs says why), 0 when there was nothing
+# to do or nothing to grow here (no partitioned root, as in a container).
 grow_root() {
-	command -v growpart >/dev/null || { log "can't grow the disk: growpart is missing"; return 0; }
-	local root disk part out
+	command -v growpart >/dev/null || { log "can't grow the disk: growpart is missing"; return 1; }
+	local root disk part
 	root=$(findmnt -no SOURCE / 2>/dev/null) || return 0
 	[[ $root == /dev/* && -b $root && -e /sys/class/block/${root##*/}/partition ]] || return 0
 	disk=$(lsblk -no PKNAME "$root" 2>/dev/null | head -1)
@@ -43,15 +73,7 @@ grow_root() {
 	part=$(cat "/sys/class/block/${root##*/}/partition")
 	# Pick up a size changed while the VM runs.
 	if [[ -w /sys/class/block/$disk/device/rescan ]]; then echo 1 >"/sys/class/block/$disk/device/rescan" 2>/dev/null || true; fi
-	if out=$(growpart "/dev/$disk" "$part" 2>&1); then
-		if resize2fs "$root" >/dev/null 2>&1; then
-			log "root filesystem grown to $(df -BG --output=size / | tail -1 | tr -d ' ')B"
-		else
-			log "the root partition grew but resize2fs failed; run \`request system disk grow\` again"
-		fi
-	elif [[ $out != *NOCHANGE* ]]; then
-		log "couldn't grow the root partition: $(tail -1 <<<"$out")"
-	fi
+	grow_fs "$disk" "$part" "$root"
 }
 
 # make_swap: the swap file (0.9.17-r03).
@@ -84,10 +106,14 @@ make_swap() {
 	fi
 }
 
-# grow: the disk and the swap file now (request system disk grow).
+# grow: the disk and the swap file now (request system disk grow). Exits 1
+# when growing failed, so the CLI and web UI report it; the swap step still
+# runs.
 grow() {
-	grow_root
+	local rc=0
+	grow_root || rc=$?
 	make_swap
+	return $rc
 }
 
 apply() {
@@ -188,8 +214,9 @@ SH
 	fi
 
 	# The disk first (an admin may have enlarged it in ESXi), then the swap
-	# file, which needs the room.
-	grow_root
+	# file, which needs the room. Best effort at start and upgrade: a failure
+	# is logged (with what to do) and never stops the rest.
+	grow_root || true
 	make_swap
 
 	# App Identification (appidd) runs from boot once a bundle has shipped it.
@@ -311,6 +338,7 @@ case ${1:-apply} in
 apply) apply ;;
 undo) undo "${2:-}" ;;
 grow) grow ;;
+grow-fs) grow_fs "${2:?disk}" "${3:?partition}" "${4:?device}" ;; # internal: the tests drive it with stub tools
 finish) ;; # left over from an earlier version's timer: nothing to do
 *) echo "usage: sjb-migrate [apply|grow|undo [TARGET-VERSION]]" >&2; exit 2 ;;
 esac
