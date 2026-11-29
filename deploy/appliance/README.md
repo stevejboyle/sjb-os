@@ -1924,7 +1924,7 @@ The OVA's disk is 20 GB (8 GB before 0.9.18). To give an appliance more:
 
 ```
 admin@sjb-fw> request system disk grow
-Grow the root filesystem into the rest of the disk (and add the swap file if there's room)? Traffic keeps flowing. [y/N] yes
+Grow the root filesystem into the rest of the disk (and add the swap file if there's room)? Traffic keeps flowing. [yes/no] yes
 root filesystem grown to 20GB
 1 GB swap file created (/var/swap)
 disk:     20.0 GB (sda), root partition 19.9 GB
