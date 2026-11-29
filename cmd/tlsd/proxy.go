@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/stevejboyle/sjb-os/internal/compiler"
@@ -213,7 +214,7 @@ func (p *proxy) log(ev logs.Decryption) {
 func (p *proxy) passThrough(ctx context.Context, c net.Conn, raw []byte, ev logs.Decryption, client, server netip.AddrPort, dscp int) {
 	lc, ls, err := p.openLoop(ctx, client, server, dscp)
 	if err != nil {
-		ev.Decision, ev.Reason = logs.DecBlocked, "the security rules don't allow it ("+short(err)+")"
+		ev.Decision, ev.Reason = loopFailure(err)
 		p.log(ev)
 		reset(c)
 		return
@@ -251,7 +252,7 @@ func (p *proxy) decrypt(ctx context.Context, st *state, c net.Conn, raw []byte, 
 	}
 	lc, ls, err := p.openLoop(ctx, client, server, dscp)
 	if err != nil {
-		fail(logs.DecBlocked, "the security rules don't allow it ("+short(err)+")")
+		fail(loopFailure(err))
 		return
 	}
 	rawUp, err := p.dialUp(ctx, server)
@@ -378,6 +379,17 @@ func clientRejected(err error) bool {
 		}
 	}
 	return errors.Is(err, io.EOF) || strings.Contains(s, "connection reset")
+}
+
+// loopFailure says why the loop leg couldn't be opened. Only a connection
+// the forward chain refused is "blocked"; the loop's own address still being
+// in use (a TIME_WAIT socket from an earlier leg on the same client port)
+// is a failure, not a rule decision.
+func loopFailure(err error) (decision, reason string) {
+	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EADDRINUSE) {
+		return logs.DecFailed, "the loop's address is still in use (" + short(err) + ")"
+	}
+	return logs.DecBlocked, "the security rules don't allow it (" + short(err) + ")"
 }
 
 func short(err error) string {

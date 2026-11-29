@@ -365,6 +365,10 @@ records `+local-changes` in its source manifest.
   tlsd in the path resets the client after loopTimeout (5 s): the kernel's
   reset for the loop leg is routed to the client's real address. Fixing that
   needs the loop's reject routed back into sjbd-c (not done yet).
+- Loop legs reuse the client's address and port, so the loop namespaces run
+  with net.ipv4.tcp_tw_reuse=1 (sjb-decrypt-net): a client reusing a port
+  within a minute otherwise meets the earlier leg's TIME_WAIT (EADDRNOTAVAIL,
+  a reset). tlsd logs such a failure as failed, not blocked (loopFailure).
 - Suricata never drops on its own (0.9.18-r02): nfq mode accept, fail-open,
   and stream.drop-invalid: no (internal/ips/config_test.go pins them). The
   inline stream engine's default drops reused-port SYNs, which broke tlsd's

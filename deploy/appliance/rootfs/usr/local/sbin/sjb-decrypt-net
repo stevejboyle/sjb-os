@@ -27,7 +27,11 @@ up() {
 	for ns in $NSC $NSS; do
 		ip netns list | grep -qw "^$ns" || ip netns add $ns
 		ip -n $ns link set lo up
-		ip netns exec $ns sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv4.tcp_fwmark_accept=1
+		# tcp_tw_reuse: a loop leg uses the client's own address and port, so
+		# a client reusing a port within a minute meets the earlier leg's
+		# TIME_WAIT socket here; without reuse the connect fails
+		# (EADDRNOTAVAIL) and the client gets a reset.
+		ip netns exec $ns sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv4.tcp_fwmark_accept=1 net.ipv4.tcp_tw_reuse=1
 	done
 	if ! ip link show sjbd-c >/dev/null 2>&1; then
 		ip link add sjbd-c type veth peer name c0 netns $NSC
