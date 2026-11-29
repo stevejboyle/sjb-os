@@ -1438,7 +1438,7 @@ what happens to QUIC. For an imported CA, pass its certificate with `-C`.
   Identification by server name, IPS on the encrypted traffic); connections
   tlsd held at that moment are cut. The bypass is immediate: the hand-over
   finds no listening tlsd, so the kernel passes the connection on (measured
-  under load: within 0.15 s, no connection lost). ngfwd's check every
+  under load in the lab: 0.04 to 0.25 s, no connection lost). ngfwd's check every
   2 seconds then stops handing connections over and reports it: `show
   decryption` UNAVAILABLE and a log line within about 2 s, the
   `sjbos_decryption_state` metric within about 5 s (monitoring reads a

@@ -55,7 +55,15 @@ type proxy struct {
 
 	helloTimeout     time.Duration
 	handshakeTimeout time.Duration
+	// loopRetryWait: how long to wait before the one retry of a loop leg
+	// whose address is still in use (default loopRetryDefault).
+	loopRetryWait time.Duration
 }
+
+// loopRetryDefault: the kernel lets a connection reuse a TIME_WAIT
+// socket's address and port (tcp_tw_reuse) once its last timestamp is more
+// than a second old.
+const loopRetryDefault = 1100 * time.Millisecond
 
 func (p *proxy) count(decision string) {
 	v, _ := p.counts.LoadOrStore(decision, new(atomic.Int64))
@@ -116,6 +124,19 @@ func (p *proxy) openLoop(ctx context.Context, client, server netip.AddrPort, dsc
 	}
 	defer p.pending.Delete(key)
 	lc, err := p.dialLoop(ctx, client, server, dscp)
+	if err != nil && addrInUse(err) {
+		// An earlier leg's TIME_WAIT on the client's address and port: once
+		// it is old enough the kernel reuses it, so try once more.
+		wait := p.loopRetryWait
+		if wait == 0 {
+			wait = loopRetryDefault
+		}
+		select {
+		case <-time.After(wait):
+			lc, err = p.dialLoop(ctx, client, server, dscp)
+		case <-ctx.Done():
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -384,12 +405,16 @@ func clientRejected(err error) bool {
 // loopFailure says why the loop leg couldn't be opened. Only a connection
 // the forward chain refused is "blocked"; the loop's own address still being
 // in use (a TIME_WAIT socket from an earlier leg on the same client port)
-// is a failure, not a rule decision.
+// is a failure, not a rule decision (openLoop has already retried once).
 func loopFailure(err error) (decision, reason string) {
-	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EADDRINUSE) {
+	if addrInUse(err) {
 		return logs.DecFailed, "the loop's address is still in use (" + short(err) + ")"
 	}
 	return logs.DecBlocked, "the security rules don't allow it (" + short(err) + ")"
+}
+
+func addrInUse(err error) bool {
+	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EADDRINUSE)
 }
 
 func short(err error) string {
