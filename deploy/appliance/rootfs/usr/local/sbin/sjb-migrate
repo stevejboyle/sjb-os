@@ -64,12 +64,14 @@ grow_fs() {
 # Returns 1 when growing failed (grow_fs says why), 0 when there was nothing
 # to do or nothing to grow here (no partitioned root, as in a container).
 grow_root() {
-	command -v growpart >/dev/null || { log "can't grow the disk: growpart is missing"; return 1; }
 	local root disk part
 	root=$(findmnt -no SOURCE / 2>/dev/null) || return 0
 	[[ $root == /dev/* && -b $root && -e /sys/class/block/${root##*/}/partition ]] || return 0
 	disk=$(lsblk -no PKNAME "$root" 2>/dev/null | head -1)
 	[[ -n $disk ]] || return 0
+	# A partitioned root that can't be grown is a failure; no partitioned
+	# root (a container) is nothing to do.
+	command -v growpart >/dev/null || { log "can't grow the disk: growpart is missing"; return 1; }
 	part=$(cat "/sys/class/block/${root##*/}/partition")
 	# Pick up a size changed while the VM runs.
 	if [[ -w /sys/class/block/$disk/device/rescan ]]; then echo 1 >"/sys/class/block/$disk/device/rescan" 2>/dev/null || true; fi
