@@ -368,8 +368,11 @@ records `+local-changes` in its source manifest.
 - Loop legs reuse the client's address and port, so the loop namespaces run
   with net.ipv4.tcp_tw_reuse=1 (sjb-decrypt-net): a client reusing a port
   within a minute otherwise meets the earlier leg's TIME_WAIT (EADDRNOTAVAIL,
-  a reset). tlsd retries such a leg once after 1.1 s (tw_reuse needs the
-  TIME_WAIT a second old) and logs a second failure as failed, not blocked
+  a reset). tlsd resets loop legs once join is done (no TIME_WAIT), resets a
+  pair it still holds for the same client address and port before opening a
+  new one (p.live: legs a conntrack flush left hanging, at ngfwd start or a
+  commit, otherwise hold the address for good), retries an address in use
+  once after 1.1 s, and logs a second failure as failed, not blocked
   (loopFailure). An upgrade doesn't restart a running tlsd.
 - Suricata never drops on its own (0.9.18-r02): nfq mode accept, fail-open,
   and stream.drop-invalid: no (internal/ips/config_test.go pins them). The

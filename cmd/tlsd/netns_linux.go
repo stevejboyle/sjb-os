@@ -124,6 +124,10 @@ func socketMark(c net.Conn) (uint32, error) {
 
 // reset closes a TCP connection with a reset instead of a FIN.
 func reset(c net.Conn) {
+	if l, ok := c.(*loopLeg); ok {
+		l.release()
+		c = l.Conn
+	}
 	if tc, ok := c.(*net.TCPConn); ok {
 		tc.SetLinger(0)
 	}

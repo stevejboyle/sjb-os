@@ -50,6 +50,7 @@ type proxy struct {
 	markOf func(net.Conn) (uint32, error)
 
 	pending sync.Map // "client>server" -> chan net.Conn (the loop's server end)
+	live    sync.Map // "client>server" -> *heldLoop (open loop legs)
 	counts  sync.Map // decision -> *atomic.Int64
 	active  atomic.Int64
 
@@ -123,6 +124,14 @@ func (p *proxy) openLoop(ctx context.Context, client, server netip.AddrPort, dsc
 		return nil, nil, fmt.Errorf("a connection from %s to %s is already being set up", client, server)
 	}
 	defer p.pending.Delete(key)
+	// A new connection from the client's address and port means any earlier
+	// one tlsd still holds for them is gone on the client's side (its
+	// kernel wouldn't reuse the pair otherwise): a leg left hanging (after
+	// a conntrack flush, say) would keep the address taken, so reset it.
+	if v, ok := p.live.Load(key); ok {
+		v.(*heldLoop).kill()
+		p.live.CompareAndDelete(key, v)
+	}
 	lc, err := p.dialLoop(ctx, client, server, dscp)
 	if err != nil && addrInUse(err) {
 		// An earlier leg's TIME_WAIT on the client's address and port: once
@@ -142,7 +151,10 @@ func (p *proxy) openLoop(ctx context.Context, client, server netip.AddrPort, dsc
 	}
 	select {
 	case ls := <-ch:
-		return lc, ls, nil
+		h := &heldLoop{lc: lc, ls: ls}
+		p.live.Store(key, h)
+		release := func() { p.live.CompareAndDelete(key, h) }
+		return &loopLeg{Conn: lc, release: release}, &loopLeg{Conn: ls, release: release}, nil
 	case <-time.After(loopTimeout):
 		lc.Close()
 		return nil, nil, errors.New("the loop's far end never saw the connection")
@@ -442,6 +454,27 @@ func (c *replayConn) CloseWrite() error {
 }
 
 type closeWriter interface{ CloseWrite() error }
+
+// heldLoop is an open pair of loop legs, so a new connection for the same
+// client address and port can reset a stale one.
+type heldLoop struct{ lc, ls net.Conn }
+
+func (h *heldLoop) kill() { reset(h.lc); reset(h.ls) }
+
+// loopLeg is one end of the loop; closing it releases the pair's entry.
+type loopLeg struct {
+	net.Conn
+	release func()
+}
+
+func (l *loopLeg) Close() error { l.release(); return l.Conn.Close() }
+
+func (l *loopLeg) CloseWrite() error {
+	if cw, ok := l.Conn.(closeWriter); ok {
+		return cw.CloseWrite()
+	}
+	return l.Conn.Close()
+}
 
 // join pipes client <-> loop entry and loop exit <-> server until both
 // directions end, passing half-closes on.

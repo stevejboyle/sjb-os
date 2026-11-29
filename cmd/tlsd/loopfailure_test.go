@@ -71,3 +71,50 @@ func TestLoopRetriesAddressInUse(t *testing.T) {
 		})
 	}
 }
+
+// A new connection for a client address and port resets a loop that tlsd
+// still holds for them (a leg left hanging keeps the address taken).
+func TestNewConnectionResetsStaleLoop(t *testing.T) {
+	p := &proxy{}
+	p.dialLoop = func(ctx context.Context, client, server netip.AddrPort, dscp int) (net.Conn, error) {
+		a, b := net.Pipe()
+		ch, _ := p.pending.Load(client.String() + ">" + server.String())
+		ch.(chan net.Conn) <- b
+		return a, nil
+	}
+	client, server := netip.MustParseAddrPort("10.87.0.2:40000"), netip.MustParseAddrPort("10.88.0.2:443")
+	lc1, ls1, err := p.openLoop(context.Background(), client, server, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := make(chan error, 2)
+	for _, c := range []net.Conn{lc1, ls1} {
+		go func(c net.Conn) { _, err := c.Read(make([]byte, 1)); stale <- err }(c)
+	}
+	lc2, ls2, err := p.openLoop(context.Background(), client, server, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-stale:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the stale loop wasn't reset")
+		}
+	}
+	// The new pair works, and closing it releases its entry; the stale
+	// pair's late close doesn't remove the new one's.
+	go ls2.Write([]byte("x"))
+	if _, err := lc2.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("new loop: %v", err)
+	}
+	lc1.Close()
+	if _, ok := p.live.Load(client.String() + ">" + server.String()); !ok {
+		t.Fatal("the stale pair's close removed the new pair's entry")
+	}
+	lc2.Close()
+	ls2.Close()
+	if _, ok := p.live.Load(client.String() + ">" + server.String()); ok {
+		t.Fatal("entry left after the loop closed")
+	}
+}
