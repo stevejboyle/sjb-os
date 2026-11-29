@@ -1809,15 +1809,21 @@ EOF
 yes
 exit
 ' 2>&1); inrc=$?
-	sleep 5
-	wait_upgrade
-	for _ in $(seq 30); do [[ $(root_run systemctl is-active ngfwd) == active ]] && break; sleep 2; done
+	# Wait for the new version to be running: the status can say nothing is in
+	# progress before the installer has marked itself (slow under emulation).
+	for _ in $(seq 90); do
+		[[ $(root_run cat /etc/ngfw-version) == "$V3" ]] && upstatus | grep -q '"in_progress": false' &&
+			[[ $(root_run systemctl is-active ngfwd) == active ]] && break
+		sleep 2
+	done
 	st=$(upstatus)
 	su=$(cli_run show system updates)
-	[[ $out == *"installing SJB-OS $V3"* && $(root_run cat /etc/ngfw-version) == "$V3" && $st == *'"result": "ok"'* &&
-		$su != *"downloaded:"* && ! $(root_run 'ls /var/lib/sjb-os/incoming/') =~ [0-9a-f]{64}\.upgrade ]] &&
+	ver=$(root_run cat /etc/ngfw-version)
+	inc=$(root_run 'ls /var/lib/sjb-os/incoming/')
+	[[ $out == *"installing SJB-OS $V3"* && $ver == "$V3" && $st == *'"result": "ok"'* &&
+		$su != *"downloaded:"* && ! $inc =~ [0-9a-f]{64}\.upgrade ]] &&
 		pass "request system upgrade install: now SJB-OS $V3; the downloaded bundle is cleaned up" ||
-		{ fail "online install (ssh rc $inrc): [$(tail -c 400 <<<"$out")] / $(root_run cat /etc/ngfw-version) / $(grep -A3 '"history"' <<<"$st" | head -4) $(grep '"result"' <<<"$st" | tail -2) / $su"
+		{ fail "online install (ssh rc $inrc): [$(tail -c 400 <<<"$out")] / version $ver / incoming [$inc] / $(grep -A3 '"history"' <<<"$st" | head -4) $(grep '"result"' <<<"$st" | tail -2) / $su"
 		  root_run 'ls -la /var/lib/sjb-os/incoming/; journalctl -u ngfwd -u sshd -u "sjb-upgrade*" --since "-10min" --no-pager | tail -40'; }
 	mem_ok "online install of $V3 ($(($(wc -c <"$WORK/v3.upgrade") >> 20)) MB bundle, by $ORIG's installer)" "$(root_run "journalctl -u sjb-upgrade --since '-15min' --no-pager -o cat | grep 'install memory' | tail -1; ls /var/lib/sjb-os/staging 2>&1 | grep -q 'No such file' || echo 'install memory: staging left'")"
 	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) == *"RECOVERY REQUIRED"* ]] && break; sleep 3; done
