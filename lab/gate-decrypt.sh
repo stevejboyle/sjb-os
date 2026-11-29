@@ -81,6 +81,17 @@ base = ctxs["shop.example"]
 base.sni_callback = lambda s, name, _: setattr(s, "context", ctxs.get(name, base)) or None
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/stream"):
+            # A long-lived connection: a line every 100 ms for up to 2 min.
+            import time
+            self.send_response(200); self.end_headers()
+            try:
+                for i in range(1200):
+                    self.wfile.write(f"line {i} seen from {self.client_address[0]}\n".encode()); self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+            return
         body = f"seen from {self.client_address[0]} path {self.path}\n".encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
@@ -116,9 +127,11 @@ EOF
 client() { ip netns exec ngfw-users python3 "$WORK/client.py" "$@"; }
 
 # --- ngfwd and tlsd -----------------------------------------------------------
+# The API (for the outage test's metrics) needs its key file.
+echo "gate-tags tags:read $(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$WORK/keys"
 in_fw "$BIN/ngfwd" -state "$WORK/state" -socket "$SOCK" -users "$WORK/users.json" -roles "$WORK/roles.json" -web-users "$WORK/web-users" -unix-accounts=false -ips-dir "" -frr "" -kea "" -ip "" \
 	-tlsd "$BIN/tlsd" -decryption-ca "$WORK/ca" -decryption-policy "$WORK/policy.json" -tlsd-socket "$WORK/tlsd.sock" \
-	>>"$WORK/ngfwd.log" 2>&1 &
+	-api-listen 127.0.0.1:8080 -api-keys "$WORK/keys" >>"$WORK/ngfwd.log" 2>&1 &
 PIDS+=($!)
 for _ in $(seq 50); do fw status >/dev/null 2>&1 && break; sleep 0.1; done
 
@@ -263,6 +276,9 @@ else
 	out=$(ip netns exec ngfw-users python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1); s.sendto(b"x", ("203.0.113.10", 443)); print("sent")')
 	grep -qE 'packets [1-9].*quic' <<<"$(in_fw nft list chain inet ngfw decrypt)" && pass "QUIC dropped for decrypted traffic" || fail "QUIC not dropped"
 fi
+
+# --- tlsd outage under load (lab/gate-decrypt-outage.sh) -------------------------
+. ./lab/gate-decrypt-outage.sh
 
 # --- fail-open ---------------------------------------------------------------
 kill $TLSD_PID; wait $TLSD_PID 2>/dev/null; TLSD_PID=
