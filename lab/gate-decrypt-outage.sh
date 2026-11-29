@@ -17,6 +17,7 @@ le() { python3 -c 'import sys; sys.exit(0 if sys.argv[1] and float(sys.argv[1]) 
 cat >"$WORK/load.py" <<'PY'
 import json, socket, ssl, sys, threading, time
 ca, dur, out = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+workers = int(sys.argv[4]) if len(sys.argv) > 4 else 1
 ctx = ssl.create_default_context(cafile=ca)
 lock, recs, stop = threading.Lock(), [], time.time() + dur
 
@@ -86,7 +87,7 @@ def deny():
         rec(kind="deny", t0=t0, outcome=o)
         time.sleep(0.25)
 
-ts = [threading.Thread(target=short), threading.Thread(target=deny)] + [threading.Thread(target=long, args=(i,)) for i in range(4)]
+ts = [threading.Thread(target=short) for _ in range(workers)] + [threading.Thread(target=deny)] + [threading.Thread(target=long, args=(i,)) for i in range(4)]
 for t in ts:
     t.start()
 for t in ts:
@@ -173,7 +174,7 @@ out=$(curl -s --unix-socket "$SOCK" -d '{"name":"gate-outage","scopes":["metrics
 python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])' <<<"$out" >"$WORK/mkey" 2>/dev/null || fail "outage: no metrics key: $out"
 in_fw bash "$WORK/poll.sh" >"$WORK/poll.log" 2>&1 &
 POLL=$!
-ip netns exec ngfw-users python3 "$WORK/load.py" "$WORK/both-cas.crt" 26 "$WORK/load.json" &
+ip netns exec ngfw-users python3 "$WORK/load.py" "$WORK/both-cas.crt" 26 "$WORK/load.json" "${OUTAGE_WORKERS:-1}" &
 LOAD=$!
 sleep 6
 T0=$(date +%s.%N)

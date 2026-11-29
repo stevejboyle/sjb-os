@@ -15,6 +15,9 @@
 #   SECS=120          seconds of load per mode
 #   CONC=8            parallel workers making new TLS connections
 #   BULK_MB=50        size of each bulk download (one worker, repeated)
+#   IPS=on            off: the rule has no IPS profile (to compare)
+#   PRE=CMD           run CMD as root on the appliance after the setup (for
+#                     experiments, e.g. trying a setting before a build)
 #   INSTALL=FILE      install this .upgrade under the decrypt workload, a
 #                     third of the way in (as the online install does: fwctl
 #                     upgrade apply in its own unit); the installed version's
@@ -116,15 +119,18 @@ r 'set -e
 	ip netns add bls; ip link set bls0 netns bls; ip -n bls addr add 10.88.0.2/24 dev bls0
 	ip -n bls link set bls0 up; ip -n bls link set lo up; ip -n bls route add default via 10.88.0.1' || { echo "setup failed"; exit 1; }
 r 'nohup ip netns exec bls python3 /root/baseline-traffic.py server /run/sjb-baseline >/dev/null 2>&1 &'
-out=$(fw $'configure\nset zone blc\nset zone bls\nset interface bl1 zone blc address 10.87.0.1/24\nset interface bl2 zone bls address 10.88.0.1/24\nset service bl-tls protocol tcp ports 443\nset rule bl-out from blc to bls service bl-tls action allow ips-profile default\nmove rule bl-out top\nset decryption-rule bl-dec from blc to bls service bl-tls action decrypt\ncommit -m "tls-baseline: setup"\nexit\nexit\n')
+out=$(fw $'configure\nset zone blc\nset zone bls\nset interface bl1 zone blc address 10.87.0.1/24\nset interface bl2 zone bls address 10.88.0.1/24\nset service bl-tls protocol tcp ports 443\nset rule bl-out from blc to bls service bl-tls action allow'"$([[ ${IPS:-on} == on ]] && echo ' ips-profile default')"$'\nmove rule bl-out top\nset decryption-rule bl-dec from blc to bls service bl-tls action decrypt\ncommit -m "tls-baseline: setup"\nexit\nexit\n')
 [[ $out == *"committed revision"* ]] || { echo "setup commit failed: $out"; exit 1; }
 MADE_CA=
 if ! fw $'show decryption ca\nexit\n' | grep -q 'BEGIN CERTIFICATE'; then
 	fw $'request decryption ca generate\nexit\n' >/dev/null; MADE_CA=1; note "made a decryption CA (none before)"
 fi
 fw $'show decryption ca\nexit\n' | sed -n '/BEGIN CERT/,/END CERT/p' | r 'cat /run/sjb-baseline/testca.crt - > /run/sjb-baseline/clients.pem'
-for _ in $(seq 120); do [[ $(fw $'show ips\nexit\n') == *INSPECTING* ]] && break; sleep 5; done
-[[ $(fw $'show ips\nexit\n') == *INSPECTING* ]] || bad "the IPS isn't inspecting: $(fw $'show ips\nexit\n' | head -3)"
+if [[ -n ${PRE:-} ]]; then note "PRE: $PRE"; r "$PRE" >>"$OUT/pre.log" 2>&1 || bad "PRE failed: $(tail -3 "$OUT/pre.log")"; fi
+if [[ ${IPS:-on} == on ]]; then
+	for _ in $(seq 120); do [[ $(fw $'show ips\nexit\n') == *INSPECTING* ]] && break; sleep 5; done
+	[[ $(fw $'show ips\nexit\n') == *INSPECTING* ]] || bad "the IPS isn't inspecting: $(fw $'show ips\nexit\n' | head -3)"
+fi
 
 cleanup() {
 	r 'pkill -f "[b]aseline-traffic.py" 2>/dev/null; pkill -f "[s]jb-baseline-sample" 2>/dev/null; true'
@@ -159,7 +165,9 @@ set_mode() {
 }
 
 run_load() { # mode secs [install-at]
-	local m=$1 s=$2 at=${3:-}
+	local m=$1 s=$2 at=${3:-} since
+	since=$(r 'date +%s')
+	r 'cat /proc/net/netfilter/nfnetlink_queue; conntrack -S 2>/dev/null' >"$OUT/counters-$m-before.txt" 2>&1
 	r 'nohup bash /root/sample.sh > /root/samples.txt 2>&1 &'
 	r "nohup ip netns exec blc python3 /root/baseline-traffic.py load 10.88.0.2 /run/sjb-baseline/clients.pem $s $CONC $BULK_MB /root/load.json > /root/load.log 2>&1 &"
 	if [[ -n $at ]]; then
@@ -173,6 +181,10 @@ run_load() { # mode secs [install-at]
 	r 'pkill -f "[s]jb-baseline-sample"; true'
 	r 'cat /root/load.json' >"$OUT/load-$m.json"
 	r 'cat /root/samples.txt' >"$OUT/samples-$m.txt"
+	r 'cat /proc/net/netfilter/nfnetlink_queue; conntrack -S 2>/dev/null' >"$OUT/counters-$m-after.txt" 2>&1
+	# What tlsd decided, and ngfwd's and the IPS's logs, for the run.
+	r "journalctl --since @$since -u sjb-tlsd -u ngfwd -u sjb-ips --no-pager -o short-iso-precise" >"$OUT/journal-$m.txt" 2>&1
+	grep -c '"decision":"blocked"' "$OUT/journal-$m.txt" | xargs -I{} echo "      $m: tlsd logged {} blocked connection(s)"
 	[[ -n $at ]] && r 'cat /root/install.t0 /root/install.t1' >"$OUT/install-times.txt"
 	python3 "$WORK/report.py" "$m" "$OUT" | tee -a "$OUT/summary.txt"
 }
@@ -181,7 +193,7 @@ cat >"$WORK/report.py" <<'PY'
 import json, os, statistics, sys
 m, out = sys.argv[1], sys.argv[2]
 recs = json.load(open(f"{out}/load-{m}.json"))
-samples = [l.split() for l in open(f"{out}/samples-{m}.txt") if len(l.split()) >= 9]
+samples = [l.split() for l in open(f"{out}/samples-{m}.txt") if len(l.split()) >= 8]
 small = [r for r in recs if r["kind"] == "small"]
 ok = [r for r in small if not r["outcome"].startswith("error")]
 fails = {}
@@ -255,7 +267,8 @@ want = {"direct": "real-cert/direct", "observe": "real-cert/tlsd", "decrypt": "d
 probs = []
 if s["requests_ok"] < 50: probs.append(f"only {s['requests_ok']} requests")
 if not (m == "decrypt" and inst):
-    if s["requests_failed"] or s["failures"]: probs.append(f"failures {s['failures']}")
+    other = {k: v for k, v in s["failures"].items() if not k.startswith("ips ")}
+    if s["requests_failed"] or other: probs.append(f"failures {other}")
     if set(s["paths"]) != {want}: probs.append(f"paths {s['paths']}, want only {want}")
 ips = s["ips_test"]
 if m == "decrypt" and (ips["answered"] or not ips["blocked"]): probs.append(f"IPS test signature over decrypted HTTPS not blocked: {ips}")
