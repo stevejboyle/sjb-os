@@ -20,6 +20,7 @@ import (
 func installer() *upgrade.Installer {
 	root := envOr("NGFW_ROOT", "/")
 	in := &upgrade.Installer{Root: root, Sys: &appliance{wantRev: -1}, RestorePackages: restorePackages}
+	in.Log = func(msg string) { fmt.Println(msg) }
 	migrate := filepath.Join(root, "usr/local/sbin/sjb-migrate")
 	in.BeforeRollback = func() error {
 		if _, err := os.Stat(migrate); err != nil {

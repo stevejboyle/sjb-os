@@ -118,6 +118,15 @@ type Installer struct {
 	FreeSpace func(dir string) (uint64, error)
 	// FreeMemory, if set, replaces /proc/meminfo for CheckMemory (tests).
 	FreeMemory func() (free uint64, ok bool, err error)
+	// Log, if set, receives what an operation did beyond the files (TLS
+	// decryption restarted, for one), for the operator.
+	Log func(string)
+}
+
+func (in *Installer) say(msg string) {
+	if in.Log != nil && msg != "" {
+		in.Log(msg)
+	}
 }
 
 func (in *Installer) p(rel string) string { return filepath.Join(in.Root, filepath.FromSlash(rel)) }
@@ -248,6 +257,14 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 		return in.finish(ev, "failed", err)
 	}
 
+	// Which TLS decryption components this install really changes (their
+	// services keep running across an ngfwd restart).
+	tls := TLSChange{Since: in.now()}
+	for _, f := range b.Manifest.Files {
+		if err := tls.note(f.Path, in.p(f.Path), filepath.Join(staged, filepath.FromSlash(f.Path))); err != nil {
+			return in.finish(ev, "failed", err)
+		}
+	}
 	changed := make([]string, 0, len(b.Manifest.Files))
 	for _, f := range b.Manifest.Files {
 		if err := copyAtomic(in.p(f.Path), filepath.Join(staged, filepath.FromSlash(f.Path)), os.FileMode(f.Mode).Perm()); err != nil {
@@ -259,7 +276,7 @@ func (in *Installer) Apply(b *Bundle, allowSame bool) (err error) {
 	if err := in.journal(jr); err != nil {
 		return in.restoreAfter(ev, bdir, err)
 	}
-	if err := in.activate(changed); err != nil {
+	if err := in.activate(changed, tls); err != nil {
 		return in.restoreAfter(ev, bdir, err)
 	}
 	if err := in.setRollback(cur); err != nil {
@@ -357,7 +374,7 @@ func (in *Installer) Rollback() (res RollbackResult, err error) {
 			return fail(fmt.Errorf("preparing rollback: %w", err))
 		}
 	}
-	changed, err := in.restore(bdir)
+	changed, tls, err := in.restore(bdir)
 	if err != nil {
 		return fail(err)
 	}
@@ -372,7 +389,7 @@ func (in *Installer) Rollback() (res RollbackResult, err error) {
 			e.ExpectRevision(res.Revision)
 		}
 	}
-	if err := in.activate(changed); err != nil {
+	if err := in.activate(changed, tls); err != nil {
 		return fail(err)
 	}
 	if err := in.setRollback(""); err != nil {
@@ -482,7 +499,10 @@ func (in *Installer) restoreConfig(bdir string, state state, from string) (Rollb
 	return res, nil
 }
 
-func (in *Installer) activate(changed []string) error {
+// activate makes the system run what is now on disk: units reloaded, ngfwd
+// restarted and healthy, then the TLS decryption components the operation
+// changed (tlsd after the loop it depends on), checked to be running.
+func (in *Installer) activate(changed []string, tls TLSChange) error {
 	if err := in.Sys.Reload(changed); err != nil {
 		return fmt.Errorf("reloading: %w", err)
 	}
@@ -492,6 +512,18 @@ func (in *Installer) activate(changed []string) error {
 	if err := in.Sys.Healthy(); err != nil {
 		return fmt.Errorf("ngfwd not healthy after the upgrade: %w", err)
 	}
+	if !tls.Any() {
+		return nil
+	}
+	a, ok := in.Sys.(TLSActivator)
+	if !ok {
+		return nil
+	}
+	msg, err := a.ActivateTLS(tls)
+	if err != nil {
+		return fmt.Errorf("activating TLS decryption: %w", err)
+	}
+	in.say(msg)
 	return nil
 }
 
@@ -523,36 +555,42 @@ func (in *Installer) undoUpgrade(bdir string, jr *Journal) error {
 		jr.Phase = PhasePackagesRestored
 		in.journal(*jr)
 	}
-	changed, err := in.restore(bdir)
+	changed, tls, err := in.restore(bdir)
 	if err != nil {
 		return err
 	}
 	jr.Phase = PhaseFilesRestored
 	in.journal(*jr)
-	if err := in.activate(changed); err != nil {
+	if err := in.activate(changed, tls); err != nil {
 		return err
 	}
 	jr.Phase = PhaseRolledBack
 	return in.journal(*jr)
 }
 
-func (in *Installer) restore(bdir string) ([]string, error) {
+// restore puts a backup's files back. It returns the paths it wrote and
+// which TLS decryption components that changed.
+func (in *Installer) restore(bdir string) ([]string, TLSChange, error) {
 	var bk backup
+	tls := TLSChange{Since: in.now()}
 	data, err := os.ReadFile(filepath.Join(bdir, "backup.json"))
 	if err != nil {
-		return nil, fmt.Errorf("no backup at %s: %w", bdir, err)
+		return nil, tls, fmt.Errorf("no backup at %s: %w", bdir, err)
 	}
 	if err := json.Unmarshal(data, &bk); err != nil {
-		return nil, err
+		return nil, tls, err
 	}
 	var changed []string
 	for _, f := range bk.Files {
 		if !Allowed(f.Path) {
-			return nil, fmt.Errorf("backup lists %s, which is not an upgradable path", f.Path)
+			return nil, tls, fmt.Errorf("backup lists %s, which is not an upgradable path", f.Path)
 		}
 		if !f.Existed {
+			if err := tls.note(f.Path, in.p(f.Path), ""); err != nil {
+				return nil, tls, err
+			}
 			if err := os.Remove(in.p(f.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, err
+				return nil, tls, err
 			}
 			changed = append(changed, f.Path)
 			continue
@@ -560,15 +598,18 @@ func (in *Installer) restore(bdir string) ([]string, error) {
 		src := filepath.Join(bdir, "files", filepath.FromSlash(f.Path))
 		info, err := os.Stat(src)
 		if err != nil {
-			return nil, err
+			return nil, tls, err
+		}
+		if err := tls.note(f.Path, in.p(f.Path), src); err != nil {
+			return nil, tls, err
 		}
 		if err := copyAtomic(in.p(f.Path), src, info.Mode().Perm()); err != nil {
-			return nil, err
+			return nil, tls, err
 		}
 		changed = append(changed, f.Path)
 	}
 	sort.Strings(changed)
-	return changed, nil
+	return changed, tls, nil
 }
 
 func (in *Installer) lock() (func(), error) {

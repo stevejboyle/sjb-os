@@ -2,6 +2,8 @@ package decrypt
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/stevejboyle/sjb-os/internal/sysd"
@@ -133,6 +135,52 @@ func (e Exec) Status() (Status, error) {
 }
 
 func (e Exec) Reload() error { return e.call("POST", "/v1/reload", nil) }
+
+// Stale reports whether the running tlsd's binary (read through
+// /proc/PID/exe, which still reaches a file an upgrade replaced) differs in
+// content from the installed one.
+func (e Exec) Stale() (bool, string, error) {
+	out, err := exec.Command("systemctl", "show", "-p", "MainPID", "--value", Unit).Output()
+	if err != nil {
+		return false, "", fmt.Errorf("systemctl show %s: %w", Unit, err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	if pid <= 0 {
+		return false, "not running", nil
+	}
+	return staleBinary(fmt.Sprintf("/proc/%d/exe", pid), e.binary())
+}
+
+func staleBinary(running, installed string) (bool, string, error) {
+	a, err := fileSum(running)
+	if err != nil {
+		return false, "", err
+	}
+	b, err := fileSum(installed)
+	if err != nil {
+		return false, "", err
+	}
+	if a == b {
+		return false, "the installed binary", nil
+	}
+	return true, fmt.Sprintf("running %.12s, installed %.12s", a, b), nil
+}
+
+func fileSum(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Restart restarts tlsd through systemd without waiting.
+func (Exec) Restart() error { return systemctl("--no-block", "restart", Unit) }
 
 func (e Exec) Learned() ([]LearnedEntry, error) {
 	var l []LearnedEntry

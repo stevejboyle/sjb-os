@@ -200,7 +200,8 @@ func (in *Installer) Recover() (string, error) {
 		// Files may be part old, part new: put the backup back. No OS
 		// package had been touched yet (they install after activation).
 		bdir := in.p(filepath.Join(StateDir, "releases", j.From))
-		if _, err := in.restore(bdir); err != nil {
+		_, tls, err := in.restore(bdir)
+		if err != nil {
 			jr.Phase, jr.Reason = PhaseRecoveryRequired, fmt.Sprintf("the upgrade to %s was interrupted with files part replaced, and restoring %s failed: %v", j.To, j.From, err)
 			in.journal(jr)
 			finish("failed", errors.New(jr.Reason))
@@ -210,7 +211,7 @@ func (in *Installer) Recover() (string, error) {
 		jr.Reason = "the upgrade was interrupted part way; the previous version's files were put back"
 		in.journal(jr)
 		finish("restored", fmt.Errorf("upgrade to %s interrupted; %s restored", j.To, j.From))
-		return fmt.Sprintf("the upgrade to %s was interrupted with files part replaced; %s's files were put back", j.To, j.From), nil
+		return fmt.Sprintf("the upgrade to %s was interrupted with files part replaced; %s's files were put back", j.To, j.From) + in.queueTLS(tls), nil
 
 	case j.Op == "upgrade":
 		// Activated: the files are in; the OS package step resumes on its
@@ -236,7 +237,8 @@ func (in *Installer) Recover() (string, error) {
 				return "", errors.New(jr.Reason)
 			}
 		}
-		if _, err := in.restore(bdir); err != nil {
+		_, tls, err := in.restore(bdir)
+		if err != nil {
 			jr.Phase, jr.Reason = PhaseRecoveryRequired, fmt.Sprintf("an interrupted rollback to %s couldn't restore the files: %v", j.To, err)
 			in.journal(jr)
 			finish("failed", errors.New(jr.Reason))
@@ -254,9 +256,29 @@ func (in *Installer) Recover() (string, error) {
 		jr.Phase = PhaseRolledBack
 		in.journal(jr)
 		finish("ok", nil)
-		return fmt.Sprintf("an interrupted rollback to %s was finished", j.To), nil
+		return fmt.Sprintf("an interrupted rollback to %s was finished", j.To) + in.queueTLS(tls), nil
 	}
 	return "", nil
+}
+
+// queueTLS asks for a restart of the TLS components a recovery changed
+// (recovery runs before ngfwd starts and can't wait for them), and says so.
+func (in *Installer) queueTLS(c TLSChange) string {
+	if !c.Any() {
+		return ""
+	}
+	a, ok := in.Sys.(TLSActivator)
+	if !ok {
+		return ""
+	}
+	msg, err := a.QueueTLS(c)
+	if err != nil {
+		return "; restarting TLS decryption failed (" + err.Error() + "): turn decryption off and on, or reboot"
+	}
+	if msg == "" {
+		return ""
+	}
+	return "; " + msg
 }
 
 // lastInProgress is the index of the last history event still marked

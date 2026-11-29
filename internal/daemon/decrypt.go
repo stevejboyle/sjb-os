@@ -37,6 +37,21 @@ type decryptState struct {
 	on         bool   // tlsd started by the last sync
 	ready      bool   // decrypt_ready holds its element
 	cpus       func() int
+	// staleChecked: this ngfwd has checked once whether the running tlsd
+	// is an older binary than the installed one (see restartStaleLocked).
+	staleChecked bool
+}
+
+// StaleRunner is implemented by a Runner that can tell a tlsd running a
+// replaced binary (an upgrade installed a new one; an ngfwd restart leaves
+// tlsd running) and restart it.
+type StaleRunner interface {
+	// Stale reports whether the running tlsd's binary differs from the
+	// installed one, and what it found.
+	Stale() (bool, string, error)
+	// Restart asks systemd to restart tlsd without waiting (tlsd is ordered
+	// after ngfwd, which may still be starting).
+	Restart() error
 }
 
 // SetDecrypt sets how tlsd runs and where its CA and policy live. Call
@@ -123,9 +138,36 @@ func (d *Daemon) syncDecryptLocked(loaded bool) []string {
 			warns = append(warns, fmt.Sprintf("tlsd didn't take the new policy yet: %v", err))
 		}
 	}
+	d.restartStaleLocked()
 	d.dec.on = true
 	d.checkDecryptLocked()
 	return warns
+}
+
+// restartStaleLocked restarts a running tlsd that is an older binary than
+// the installed one, once per ngfwd start. An upgrade by an installer that
+// doesn't activate TLS components itself (0.9.18-r02 and earlier) restarts
+// only ngfwd, so the new ngfwd does it. Connections through tlsd are cut;
+// new ones bypass it until it answers (fail-open).
+func (d *Daemon) restartStaleLocked() {
+	if d.dec.staleChecked {
+		return
+	}
+	d.dec.staleChecked = true
+	sr, ok := d.dec.run.(StaleRunner)
+	if !ok || !d.dec.run.Running() {
+		return
+	}
+	stale, why, err := sr.Stale()
+	switch {
+	case err != nil:
+		d.log.Warn("could not check tlsd's binary against the installed one", "err", err)
+	case stale:
+		d.log.Warn("tlsd runs an older binary than the installed one: restarting it (connections through it are cut)", "found", why)
+		if err := sr.Restart(); err != nil {
+			d.log.Warn("restarting tlsd on the installed binary", "err", err)
+		}
+	}
 }
 
 // tlsdUp: systemd runs tlsd, or it answers on its socket.

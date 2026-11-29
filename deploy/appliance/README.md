@@ -2007,6 +2007,45 @@ files are put back automatically and the upgrade is reported as failed.
 `fwctl upgrade rollback` as root (or the button on System → Administration) returns
 to the version before the last upgrade.
 
+**TLS decryption during an upgrade (from 0.9.18-r03).** tlsd and the
+cleartext loop it uses run as their own services, so an ngfwd restart leaves
+them on the old code. When an upgrade (or a rollback) changes tlsd or the
+loop and decryption is running, it restarts them itself once ngfwd is back:
+the loop first when it changed, then tlsd. It then checks that a new tlsd
+process runs the installed binary and answers, and says so:
+
+```
+TLS decryption: tlsd restarted on the new version (process 4211); connections it was carrying were cut
+```
+
+- **Connections through tlsd are cut** when it restarts, as when tlsd stops
+  for any reason. New connections bypass it, undecrypted and still filtered
+  by the rules, until it answers again (fail-open), usually within a few
+  seconds. A seamless handover isn't supported.
+- **An upgrade that doesn't change tlsd or the loop leaves them running.**
+  With decryption off nothing is started; tlsd starts on the new version
+  when decryption is turned on.
+- **If the new tlsd doesn't come up** within 30 seconds, the upgrade fails:
+  the previous files are put back, the previous tlsd is activated again, and
+  the history says why (with tlsd's last log lines). If the previous one
+  doesn't come back either, `show version` says RECOVERY REQUIRED.
+- **Recovery** (an install or rollback cut short) that puts TLS files back
+  restarts tlsd once ngfwd is up, without waiting for it.
+
+Also, whenever ngfwd starts with decryption on, it checks the running
+tlsd's binary against the installed one and restarts a tlsd an upgrade
+replaced (the log says "tlsd runs an older binary than the installed one").
+That covers installs by older versions' installers, which restart only
+ngfwd.
+
+Before 0.9.18-r03 an upgrade left a running tlsd on the old code until a
+reboot or decryption was turned off and on. The installed version's code
+runs an install, so installing 0.9.18-r03 over an earlier version restarts
+only ngfwd; the new ngfwd then restarts tlsd on the new binary, but the
+older installer doesn't check that it came up: look at `show decryption`
+afterwards. A change to the loop alone isn't picked up that way; 0.9.18-r03
+doesn't change the loop.
+
 The older version may not understand settings added since (DHCP servers,
 application rules and groups). So if the config changed after the upgrade,
 the rollback commits the config that was running at the upgrade again, as a
