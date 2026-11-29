@@ -616,9 +616,11 @@ la=$(ui "$UI/ui/api/arp")
 # start only rewrites the file and the periodic pass applies it.
 root_run "sed -i '/^\\[Address\\]/,\$d; /^DHCP=no/a Address=10.98.0.50/24' /etc/systemd/network/10-outside-sjb.network && networkctl reload"
 root_run systemctl restart ngfwd && act=$(root_run systemctl is-active ngfwd)
-# The periodic pass (every 10 s) reconfigures, then networkd's conflict
-# detection takes several seconds (longer under emulation): allow a minute.
-for _ in $(seq 30); do
+# The periodic pass (every 10 s) reconfigures, networkd's conflict
+# detection takes several seconds (longer under emulation), and the state
+# ngfwd reports comes from its next pass: allow two minutes (one was too
+# tight twice, with the address already on the interface).
+for _ in $(seq 60); do
 	sleep 2
 	ov=$(root_run cat /etc/systemd/network/10-outside-sjb.network)
 	si=$(cli_run show interfaces)
