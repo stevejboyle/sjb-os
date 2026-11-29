@@ -230,6 +230,10 @@ on Steve's own ESXi lab):
   froze a 4 GB appliance running the IPS during an install), an install
   refuses when memory is short, and a 1 GB swap file keeps the appliance
   responsive under memory pressure.
+- A bigger default appliance (0.9.18-r01): the OVA is 6 GB of RAM and a
+  20 GB disk, and an appliance whose disk is enlarged in ESXi grows its
+  root filesystem by itself (at the next boot, upgrade or restart, or
+  `request system disk grow`), then adds the swap file.
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).

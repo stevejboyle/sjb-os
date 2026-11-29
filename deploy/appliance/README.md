@@ -16,8 +16,11 @@ README).
 SJB-OS (Stops Junk at the Border) is a
 firewall packaged as a VMware OVA, and that is the only supported way to run
 it. The VM is Debian 13 with ngfwd, nftables and open-vm-tools: 3 vmxnet3
-NICs, 2 vCPU, 2 GB RAM, 8 GB disk. Give it 4 GB of RAM to use the IPS, and
-6 GB to run the IPS and TLS decryption together (see [Memory](#memory)).
+NICs, 2 vCPU, 6 GB RAM, 20 GB disk (from 0.9.18; earlier OVAs had 2 GB
+and 8 GB). It needs 4 GB of RAM to use the IPS, and 6 GB to run the IPS and
+TLS decryption together (see [Memory](#memory)). A VM deployed from an
+older OVA keeps its size until you change it in ESXi; see
+[Disk](#disk) for growing its disk.
 
 ## Before you start
 
@@ -1903,9 +1906,40 @@ swap, an appliance that runs short of memory doesn't fail cleanly: the
 kernel evicts programs' code and keeps reading it back, and the box stops
 responding until it is rebooted. With swap it slows down instead. The file
 is made once, when ngfwd first starts, and only if the disk has 4 GB free;
-otherwise the system log says why there is none. Prometheus reports
+otherwise the system log says why there is none (an 8 GB disk from an older
+OVA usually hasn't: [grow it](#disk)). Prometheus reports
 `sjbos_swap_total_bytes` and `sjbos_swap_free_bytes` beside the memory
 figures.
+
+## Disk
+
+The OVA's disk is 20 GB (8 GB before 0.9.18). To give an appliance more:
+
+1. In vSphere, **delete the VM's snapshots** (a disk with snapshots can't
+   be extended), then Edit Settings → Hard disk 1 → the new size. The VM
+   can stay running.
+2. The appliance grows its root partition and filesystem into the new
+   space by itself, at the next boot, upgrade or ngfwd restart, and then
+   makes the swap file if it has none. To do it now, without a restart:
+
+```
+admin@sjb-fw> request system disk grow
+Grow the root filesystem into the rest of the disk (and add the swap file if there's room)? Traffic keeps flowing. [y/N] yes
+root filesystem grown to 20GB
+1 GB swap file created (/var/swap)
+disk:     20.0 GB (sda), root partition 19.9 GB
+root:     19.6 GB, 15.2 GB free
+swap:     1.0 GB, 1.0 GB free
+```
+
+or **Grow disk** on System → Administration, which also shows the disk,
+free space and swap. `show system disk` reports the same, and says when the
+disk has space the root filesystem doesn't use yet (also
+`sjbos_disk_unallocated_bytes` in Prometheus). Growing needs the same
+permission as a reboot (change upgrades), and waits while an upgrade runs.
+
+Only the root partition grows, and only into space after it; nothing
+shrinks. Growing keeps traffic flowing: ext4 grows while mounted.
 
 ## Upgrading
 
@@ -2118,6 +2152,15 @@ enough to freeze it (with no swap, nothing gets killed; the system just
 stops responding) until it was rebooted. The installed version's code runs
 an install, so **when upgrading from 0.9.17-r02 or earlier, reboot the
 appliance just before installing**.
+
+### Upgrading from 0.9.17
+
+To bring an appliance deployed from an earlier OVA to the 0.9.18 defaults,
+in vSphere give it **6 GB of RAM** (that needs a power-off) and a **20 GB
+disk** (snapshots deleted first), then install 0.9.18. The upgrade grows
+the root filesystem into the disk and makes the swap file; nothing else is
+needed. From 0.9.17-r02 or earlier, reboot just before installing (see
+[Memory during an install](#memory-during-an-install)).
 
 ### Upgrading from 0.9.17-r02
 

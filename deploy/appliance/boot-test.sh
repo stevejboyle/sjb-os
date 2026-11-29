@@ -34,6 +34,7 @@ fail() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
 ssh-keygen -q -t ed25519 -N '' -C sjb-boot-test -f "$WORK/root_key"
 ROOTPW=$(LC_ALL=C tr -dc 'A-HJ-NP-Za-km-z2-9' </dev/urandom | head -c 16)
 qemu-system-x86_64 -m 4096 -smp 2 -cpu max -display none -serial "file:$LOG" \
+	-monitor "unix:$WORK/monitor,server,nowait" \
 	-fw_cfg "name=opt/sjb/root_ssh_key,file=$WORK/root_key.pub" -fw_cfg "name=opt/sjb/root_password,string=$ROOTPW" \
 	-device pvscsi,id=scsi0 \
 	-drive "file=$RAW,format=raw,if=none,id=d0,snapshot=on" \
@@ -50,6 +51,16 @@ trap 'kill $QEMU ${SINK_PID:-} 2>/dev/null; docker rm -f $TRAPD >/dev/null 2>&1;
 
 # The console's ready line.
 READY='SJB-OS ready'
+
+# qmon CMD: a QEMU monitor command (block_resize d0 20G enlarges the disk,
+# as an admin does in ESXi; snapshot=on keeps the image file as it is).
+qmon() {
+	python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5); s.recv(65536)
+s.sendall((sys.argv[2] + "\n").encode()); time.sleep(1.5); print(s.recv(65536).decode(errors="replace"))' "$WORK/monitor" "$1"
+}
+# root_gb: the root filesystem's size in whole GB.
+root_gb() { root_run "df -BG --output=size / | tail -1 | tr -dc 0-9"; }
 echo "booting (console log: $LOG) ..."
 for _ in $(seq 600); do
 	grep -qE "$READY" "$LOG" 2>/dev/null && break
@@ -165,6 +176,10 @@ if [[ -n $NEWBUNDLE ]]; then
 	BASE=$(root_run cat /etc/ngfw-version)
 	BASE_K=$(root_run uname -r)
 	BASE_LIBC=$(root_run "dpkg-query -W -f='\${Version}' libc6")
+	# The admin enlarged the disk in ESXi before upgrading (0.9.18 grows the
+	# root into it at ngfwd's start).
+	BASE_GB=$(root_gb)
+	qmon "block_resize d0 20G" >/dev/null
 	root_run "cat > /tmp/new.upgrade" <"$NEWBUNDLE"
 	out=$(root_run fwctl upgrade apply /tmp/new.upgrade 2>&1)
 	NEWV=$(root_run cat /etc/ngfw-version)
@@ -172,6 +187,10 @@ if [[ -n $NEWBUNDLE ]]; then
 		pass "upgraded the $BASE image in place to $NEWV; the checks below test $NEWV" || fail "upgrading to the new bundle: $out"
 	mb=$(root_run "journalctl -b --no-pager -o cat | grep -c 'Under memory pressure'")
 	echo "      ($BASE's installer ran this install; journald memory-pressure messages so far: ${mb:-?})"
+	gb=$(root_gb)
+	grown=$(root_run "journalctl -b --no-pager -o cat | grep 'root filesystem grown' | tail -1")
+	((gb >= 18)) && [[ $grown == *"root filesystem grown"* ]] &&
+		pass "the disk enlarged to 20 GB before the upgrade: the upgrade grew the root filesystem from ${BASE_GB} to ${gb} GB" || fail "growth on upgrade: ${BASE_GB} -> ${gb} GB / [$grown]"
 	sw=$(swap_state)
 	[[ $sw == on ]] && pass "the upgrade turned on the 1 GB swap file (/var/swap, swappiness 10)" || fail "swap after the upgrade: $sw"
 	check_os_installed "upgrade from $BASE"
@@ -243,6 +262,8 @@ exit
 		sw=$(root_run 'swapon --noheadings --show=NAME; ls /var/swap 2>&1; sysctl -n vm.swappiness')
 		[[ $sw != *"/var/swap "* && $sw != */var/swap$'\n'* && $sw == *"No such file"*60 ]] &&
 			pass "rollback to $BASE (no swap file there): swap off, /var/swap removed, swappiness back to 60" || fail "swap after rollback: $sw"
+		gb=$(root_gb)
+		((gb >= 18)) && pass "rollback to $BASE: the root filesystem stays at ${gb} GB" || fail "root after rollback: ${gb} GB"
 	fi
 	# The rollback put the OS packages back too: every saved version is
 	# installed again, packages the upgrade added are gone (the new kernel,
@@ -322,6 +343,23 @@ code=$(curl -sk -o /dev/null -w '%{http_code}' -H "X-API-Key: $KEY" \
 root_run nft list set inet ngfw dag_quarantine | grep -q 10.10.1.50 && pass "registration reached the kernel set" || fail "set missing 10.10.1.50"
 code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$API_PORT/api/v1/tags")
 [[ $code == 401 ]] && pass "tag API rejects missing key (401)" || fail "no-key returned $code"
+
+# --- the disk: grown to fill it, swap, and growing on request (0.9.18) ------------
+gb=$(root_gb)
+ds=$(cli_run show system disk)
+((gb >= 18)) && [[ $ds == *"disk:"*"root:"*"swap:     1.0 GB"* && $ds != *"not used:"* ]] &&
+	pass "show system disk: the root filesystem fills the disk (${gb} GB), swap 1 GB, nothing unused" || fail "disk: ${gb} GB / $ds"
+cur=$(root_run "cat /sys/class/block/sda/size")
+qmon "block_resize d0 $(( (cur * 512 >> 30) + 4 ))G" >/dev/null
+for _ in $(seq 10); do root_run 'echo 1 > /sys/class/block/sda/device/rescan'; ds=$(cli_run show system disk); [[ $ds == *"not used:"* ]] && break; sleep 1; done
+[[ $ds == *"not used: 4.0 GB"*"request system disk grow"* ]] && pass "the disk enlarged by 4 GB while running: show system disk says 4 GB isn't in use and how to grow" || fail "unused space: $ds"
+before=$(root_gb)
+out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system disk grow\nyes\nexit\n' 2>&1)
+after=$(root_gb)
+api=$(root_run "curl -sk --unix-socket /run/ngfw/ngfwd.sock http://x/v1/system/disk")
+((after >= before + 3)) && [[ $out == *"root filesystem grown"* && $api == *'"unallocated_bytes":0'* && $(root_run systemctl is-active ngfwd) == active ]] &&
+	pass "request system disk grow: the root filesystem grew from ${before} to ${after} GB with no restart; nothing unused now" ||
+	fail "disk grow: ${before} -> ${after} GB / ${out: -300} / ${api:0:200}"
 
 # --- SJB-OS branding ------------------------------------------------------------
 hdr=$(curl -skI -H "X-API-Key: $KEY" "https://127.0.0.1:$API_PORT/api/v1/tags" | tr -d '\r' | grep -i '^x-sjb-os:')

@@ -346,6 +346,13 @@ records `+local-changes` in its source manifest.
 - Swap (0.9.17-r03): sjb-migrate makes /var/swap (1 GB, with 4 GB of disk
   free) and enables var-swap.swap; 91-sjb-swap.conf sets swappiness 10;
   undo below SWAP_VERSION turns it off and removes it.
+- Disk (0.9.18): the OVA is 6 GB RAM, 20 GB disk (DISK_GB, the OVF). sjb-migrate
+  grow_root (at every apply, and `sjb-migrate grow` for `request system disk
+  grow` / the web UI's Grow disk, Daemon.GrowDisk) rescans the disk, runs
+  growpart on the root partition only and resize2fs, then make_swap. It
+  never fails apply. internal/sysdisk reads the state from /proc and /sys
+  (show system disk, GET /v1/system/disk, sjbos_disk_unallocated_bytes).
+  GrowDisk never holds d.mu and refuses while an upgrade is reserved.
 
 ## Known phase 1 limits
 

@@ -190,7 +190,9 @@ The design below is the target. Phase 1 simplified it on purpose:
   bundle is never read into memory: it is mapped from disk, verified as it
   streams, unpacked into a staging directory and copied into place (a few
   MB whatever its size); installs refuse when free memory is low, and a
-  1 GB swap file keeps a short-of-memory appliance responsive.
+  1 GB swap file keeps a short-of-memory appliance responsive. From 0.9.18
+  the OVA is 6 GB RAM and 20 GB disk, and the root partition grows itself
+  into an enlarged disk (at every ngfwd start, or on request).
 - Geo-blocking (0.9.15): rules name countries (`country:US`), optionally
   negated. `internal/geoip` holds DB-IP's country ranges (shipped, then
   refreshed monthly); the compiler turns each country in use into an nft
