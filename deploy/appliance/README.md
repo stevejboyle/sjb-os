@@ -1427,11 +1427,23 @@ what happens to QUIC. For an imported CA, pass its certificate with `-C`.
   limit of 4096 connections: new ones pass through undecrypted until it has
   room); **no-ca** (no CA yet: everything passes through); **unavailable**
   (tlsd not running); **off**.
-- **Fail-open:** the firewall hands connections to tlsd only while it
-  answers (checked every 2 seconds). If tlsd stops, new connections take
-  the normal path, undecrypted, and are still filtered by the security
-  rules (App Identification by server name, IPS on the encrypted traffic);
-  connections tlsd held at that moment are cut. ngfwd starts it again.
+- **Fail-open:** if tlsd stops, new connections take the normal path,
+  undecrypted, and are still filtered by the security rules (App
+  Identification by server name, IPS on the encrypted traffic); connections
+  tlsd held at that moment are cut. The bypass is immediate: the hand-over
+  finds no listening tlsd, so the kernel passes the connection on (measured
+  under load: within 0.15 s, no connection lost). ngfwd's check every
+  2 seconds then stops handing connections over and reports it: `show
+  decryption` UNAVAILABLE and a log line within about 2 s, the
+  `sjbos_decryption_state` metric within about 5 s (monitoring reads a
+  snapshot up to 5 s old). When tlsd answers again (systemd restarts it),
+  connections are decrypted again within about 2 s. `lab/gate-decrypt.sh`
+  measures all of this under concurrent load.
+- **Deny rules with tlsd in the path:** a connection a `deny` or `reset`
+  rule blocks never reaches the server. With decryption (or observe) on,
+  tlsd accepts the client's connection first and learns that the rules
+  refuse it when its own leg through the firewall goes unanswered: the
+  client is reset after about 5 s rather than at once.
 - **Off:** `set system decryption off` stops tlsd and removes it from the
   path. `set system decryption-builtin-exclusions off` stops using the
   built-in list (not recommended).
@@ -1940,6 +1952,20 @@ permission as a reboot (change upgrades), and waits while an upgrade runs.
 
 Only the root partition grows, and only into space after it; nothing
 shrinks. Growing keeps traffic flowing: ext4 grows while mounted.
+
+Growing is two steps: the partition (`growpart`), then the filesystem
+(`resize2fs`). If the second fails, the system log says so with the tool's
+own message, for example
+
+```
+sjb-migrate: resize2fs /dev/sda1 failed after the partition grew (exit 1): resize2fs: Device or resource busy while trying to open /dev/sda1; the partition is ready, retry with `request system disk grow`
+```
+
+and `request system disk grow` (or **Grow disk**) reports the failure
+instead of claiming success. Retrying finishes the job: the partition
+already fills the disk, and the filesystem is grown into it (from
+0.9.18-r02; 0.9.18-r01 skipped the filesystem on a retry). At start and
+during upgrades a failure is only logged; the appliance carries on.
 
 ## Upgrading
 

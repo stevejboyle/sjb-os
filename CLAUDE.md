@@ -353,6 +353,18 @@ records `+local-changes` in its source manifest.
   never fails apply. internal/sysdisk reads the state from /proc and /sys
   (show system disk, GET /v1/system/disk, sjbos_disk_unallocated_bytes).
   GrowDisk never holds d.mu and refuses while an upgrade is reserved.
+  grow_fs (0.9.18-r02) runs resize2fs on growpart's NOCHANGE too, so a
+  filesystem left behind by a failed resize grows on the retry; a growpart
+  error (not NOCHANGE) or a resize2fs failure makes `sjb-migrate grow` exit
+  1 (the request reports it) and only logs at start/upgrade. Its tests run
+  the real script with stub tools (internal/sysdisk/growfs_test.go,
+  `sjb-migrate grow-fs DISK PART DEV`).
+- TLS outage behaviour is measured by lab/gate-decrypt-outage.sh (sourced by
+  the decrypt gate): bypass is immediate (tproxy finds no socket), the 2 s
+  health check only updates decrypt_ready and the status. A reset rule with
+  tlsd in the path resets the client after loopTimeout (5 s): the kernel's
+  reset for the loop leg is routed to the client's real address. Fixing that
+  needs the loop's reject routed back into sjbd-c (not done yet).
 
 ## Known phase 1 limits
 

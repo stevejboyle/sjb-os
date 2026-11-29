@@ -234,6 +234,12 @@ on Steve's own ESXi lab):
   20 GB disk, and an appliance whose disk is enlarged in ESXi grows its
   root filesystem by itself (at the next boot, upgrade or restart, or
   `request system disk grow`), then adds the swap file.
+- Stabilization (0.9.18-r02): a disk grow that fails partway finishes on the
+  retry, and a grow request reports a failure; the TLS decryption outage
+  behaviour (immediate fail-open, connections cut, deny rules held,
+  recovery) is measured under concurrent load in the lab gate, and a
+  baseline harness compares direct, observe and decrypt modes with the IPS
+  on (`deploy/appliance/tls-baseline.sh`).
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).
