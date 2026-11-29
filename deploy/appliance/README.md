@@ -1144,6 +1144,12 @@ Suricata as not installed.
   from whether a process runs: **inspecting**, **loading** (inspecting with
   the signatures loaded so far), **starting** or **unavailable** (traffic of
   rules with a profile passes uninspected), or **off**.
+- **Suricata only marks; the firewall decides.** Suricata never drops a
+  packet itself: it marks each with the severity of what matched, and the
+  rule's profile decides. (Before 0.9.18-r02 its stream engine dropped
+  packets it judged out of place in a session, which under load included
+  new connections reusing a recent connection's ports; with TLS decryption
+  that showed as allowed connections reset after 5 s.)
 - **Fail-open, deliberately:** when the engine isn't receiving traffic
   (starting, stopped, not installed), packets of rules with a profile pass
   uninspected: the ruleset hands them to it with bypass. When its queue is
