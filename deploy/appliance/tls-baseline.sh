@@ -22,10 +22,15 @@
 #                     third of the way in (as the online install does: fwctl
 #                     upgrade apply in its own unit); the installed version's
 #                     installer runs it. INSTALL=restart restarts ngfwd
-#                     instead (DUMP_TLSD=1 also records tlsd's goroutines
-#                     30 s after it)
+#                     instead. EXPECT_TLS=1: the bundle changes tlsd, so the
+#                     install must report activating it, and a new tlsd must
+#                     run the installed binary
+#   ROLLBACK=1        after the install, roll back (checking tlsd is
+#                     activated again) and run the decrypt workload again
+#                     for ROLLBACK_SECS (120)
 #   SOAK=24h          after the modes, run the decrypt workload this long,
-#                     summarised every 10 minutes
+#                     in chunks of SOAK_CHUNK seconds (600), each checked
+#                     like the decrypt mode
 #   OUT=DIR           results (default build/baseline-<time>)
 #
 # On a real appliance the run adds two veth pairs, two network namespaces,
@@ -52,10 +57,9 @@ SOAK=${SOAK:-}
 OUT=${OUT:-$SRC/build/baseline-$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$OUT"
 WORK=$(mktemp -d)
-FAILS=0
-note() { echo "$(date -u +%FT%TZ) $*" | tee -a "$OUT/events.log"; }
-bad() { FAILS=$((FAILS + 1)); note "FAIL $*"; }
-secs() { local v=$1; case $v in *h) echo $((${v%h} * 3600)) ;; *m) echo $((${v%m} * 60)) ;; *s) echo "${v%s}" ;; *) echo "$v" ;; esac; }
+# note, bad, secs, run_load, check, run_mode, run_soak
+# shellcheck source=deploy/appliance/baseline-lib.sh
+source "$SRC/deploy/appliance/baseline-lib.sh"
 
 retry255() {
 	local rc
@@ -144,6 +148,23 @@ cleanup() {
 	grep -q "committed revision" "$OUT/cleanup-commit.txt" && note "cleaned up: objects removed, system decryption back to ${ORIG_DEC:-unset}${MADE_CA:+ (the CA this run made stays)}" || bad "cleanup commit: $(tail -3 "$OUT/cleanup-commit.txt")"
 }
 
+# Cleanup runs once: at the end, or when the run fails or is interrupted
+# (the results stay in $OUT). A cleanup problem is reported as one more
+# failure; it never turns a failed run into a pass.
+CLEANED=
+finish() {
+	local sig=$1
+	if [[ -z $CLEANED ]]; then
+		CLEANED=1
+		[[ -n $sig ]] && bad "interrupted ($sig)"
+		cleanup || bad "cleanup failed"
+	fi
+	note "done: $FAILS problem(s); results in $OUT"
+	exit $((FAILS > 0 ? 1 : 0))
+}
+trap 'finish INT' INT
+trap 'finish TERM' TERM
+
 # Resource samples every 2 s: CPU (all), memory, swap, and the RSS of
 # ngfwd, tlsd and Suricata.
 r 'cat > /root/sample.sh' <<'SH'
@@ -177,158 +198,11 @@ echo "== table 197-199"; ip route show table 197; ip route show table 198; ip ro
 echo "== counters"; nft list ruleset | grep -E "counter packets [1-9]" | head -60
 echo "== nft"; nft list ruleset'
 
-run_load() { # mode secs [install-at]
-	local m=$1 s=$2 at=${3:-} since
-	since=$(r 'date +%s')
-	r 'cat /proc/net/netfilter/nfnetlink_queue; conntrack -S 2>/dev/null' >"$OUT/counters-$m-before.txt" 2>&1
-	r 'nohup bash /root/sample.sh > /root/samples.txt 2>&1 &'
-	r "nohup ip netns exec blc python3 /root/baseline-traffic.py load 10.88.0.2 /run/sjb-baseline/clients.pem $s $CONC $BULK_MB /root/load.json > /root/load.log 2>&1 &"
-	if [[ -n $at ]]; then
-		sleep "$at"
-		if [[ $INSTALL == restart ]]; then
-			note "$m: restarting ngfwd under load"
-			r "$DIAG" >"$OUT/diag-before.txt" 2>&1
-			r "date +%s.%N > /root/install.t0; systemctl restart ngfwd > /root/install.out 2>&1 && echo \"ngfwd restarted and is running\" >> /root/install.out; date +%s.%N > /root/install.t1" >/dev/null 2>&1
-			sleep 30
-			r "$DIAG" >"$OUT/diag-after.txt" 2>&1
-			if [[ -n ${DUMP_TLSD:-} ]]; then
-				r 'p=$(systemctl show -p MainPID --value sjb-tlsd); top -b -n1 -H -p $p | head -30; grep -E "Threads|State" /proc/$p/status
-echo "== tlsd sockets by state"; ss -tanp | grep "pid=$p," | awk "{print \$1}" | sort | uniq -c
-for ns in sjbd-c sjbd-s; do echo "== $ns sockets by state"; ip netns exec $ns ss -tan | awk "{print \$1}" | sort | uniq -c; done
-echo "== tlsd upstream sockets"; ss -tanpi "( dport = :443 )" | grep -A1 "pid=$p," | head -20
-t=$(date +%s); kill -QUIT $p; sleep 3; journalctl -u sjb-tlsd --since @$t --no-pager -o cat' >"$OUT/tlsd-dump.txt" 2>&1
-			fi
-		else
-			note "$m: installing $(basename "$INSTALL") under load (the installed $VERSION's installer)"
-			r "date +%s.%N > /root/install.t0; systemd-run --unit=sjb-upgrade-baseline --wait --collect --quiet /usr/local/sbin/fwctl upgrade apply /root/b.upgrade > /root/install.out 2>&1; date +%s.%N > /root/install.t1" >/dev/null 2>&1
-		fi
-		for _ in $(seq 60); do [[ $(r 'systemctl is-active ngfwd' 2>/dev/null) == active ]] && break; sleep 2; done
-		r "cat /root/install.out; journalctl -u sjb-upgrade-baseline --no-pager -o cat | tail -20" >"$OUT/install.log" 2>&1
-	fi
-	while r 'pgrep -f "[b]aseline-traffic.py load" >/dev/null'; do sleep 5; done
-	r 'pkill -f "[s]jb-baseline-sample"; true'
-	r 'cat /root/load.json' >"$OUT/load-$m.json"
-	r 'cat /root/samples.txt' >"$OUT/samples-$m.txt"
-	r 'cat /proc/net/netfilter/nfnetlink_queue; conntrack -S 2>/dev/null' >"$OUT/counters-$m-after.txt" 2>&1
-	# What tlsd decided, and ngfwd's and the IPS's logs, for the run.
-	r "journalctl --since @$since -u sjb-tlsd -u ngfwd -u sjb-ips --no-pager -o short-iso-precise" >"$OUT/journal-$m.txt" 2>&1
-	grep -c '"decision":"blocked"' "$OUT/journal-$m.txt" | xargs -I{} echo "      $m: tlsd logged {} blocked connection(s)"
-	[[ -n $at ]] && r 'cat /root/install.t0 /root/install.t1' >"$OUT/install-times.txt"
-	python3 "$WORK/report.py" "$m" "$OUT" | tee -a "$OUT/summary.txt"
-}
-
-cat >"$WORK/report.py" <<'PY'
-import json, os, statistics, sys
-m, out = sys.argv[1], sys.argv[2]
-recs = json.load(open(f"{out}/load-{m}.json"))
-samples = [l.split() for l in open(f"{out}/samples-{m}.txt") if len(l.split()) >= 8]
-small = [r for r in recs if r["kind"] == "small"]
-ok = [r for r in small if not r["outcome"].startswith("error")]
-fails = {}
-for r in recs:
-    if r["outcome"].startswith("error"):
-        k = r["kind"] + " " + r["outcome"]
-        fails[k] = fails.get(k, 0) + 1
-t = sorted(x["total"] * 1000 for x in ok)
-pct = lambda p: round(t[min(len(t) - 1, int(len(t) * p))], 1) if t else None
-span = (max(r["t0"] + r["total"] for r in recs) - min(r["t0"] for r in recs)) if recs else 1
-bulk = [r for r in recs if r["kind"] == "bulk" and not r["outcome"].startswith("error")]
-ips = [r for r in recs if r["kind"] == "ips"]
-paths = {}
-for r in ok:
-    paths[r["outcome"]] = paths.get(r["outcome"], 0) + 1
-cpu = []
-for a, b in zip(samples, samples[1:]):
-    dt, di = int(b[1]) - int(a[1]), int(b[2]) - int(a[2])
-    if dt > 0:
-        cpu.append(100 * (dt - di) / dt)
-col = lambda i: [int(s[i]) for s in samples]
-res = {
-    "mode": m, "requests_ok": len(ok), "requests_failed": len(small) - len(ok),
-    "handshakes_per_s": round(len(ok) / span, 1),
-    "latency_ms": {"p50": pct(0.5), "p95": pct(0.95), "p99": pct(0.99), "max": round(t[-1], 1) if t else None},
-    "tls_handshake_ms_p95": round(sorted(x["tls"] * 1000 for x in ok if "tls" in x)[int(len(ok) * 0.95)] , 1) if ok else None,
-    "bulk_mbps": round(sum(r["bytes"] for r in bulk) * 8 / 1e6 / sum(r["total"] for r in bulk), 1) if bulk else None,
-    "paths": paths, "failures": fails,
-    "ips_test": {k: sum(1 for r in ips if (r["outcome"].startswith("error")) == (k == "blocked")) for k in ("answered", "blocked")},
-    "ips_test_answers": sorted({r["outcome"] for r in ips}),
-    "cpu_pct": {"mean": round(statistics.mean(cpu), 1), "max": round(max(cpu), 1)} if cpu else None,
-    "rss_mb_max": {"ngfwd": round(max(col(3)) / 1024), "tlsd": round(max(col(4)) / 1024), "suricata": round(max(col(5)) / 1024)} if samples else None,
-    "mem_available_mb_min": round(min(col(6)) / 1024) if samples else None,
-    "swap_used_mb_max": round(max(col(7)) / 1024) if samples else None,
-}
-if m == "decrypt" and os.path.exists(f"{out}/install-times.txt"):
-    t0, t1 = [float(x) for x in open(f"{out}/install-times.txt").read().split()]
-    srt = sorted(small, key=lambda r: r["t0"])
-    bad = [r for r in srt if r["outcome"].startswith("error") and t0 - 5 <= r["t0"] <= t1 + 120]
-    okt = [r["t0"] + r["total"] for r in srt if not r["outcome"].startswith("error")]
-    gaps = [b - a for a, b in zip(okt, okt[1:]) if t0 - 5 <= a <= t1 + 120]
-    log = open(f"{out}/install.log").read()
-    mem = [l for l in log.splitlines() if "install memory" in l]
-    after = [r for r in srt if r["t0"] > t1 + 30 and not r["outcome"].startswith("error")]
-    res["install"] = {"seconds": round(t1 - t0, 1), "failed_requests": len(bad), "failure_kinds": sorted({r["outcome"] for r in bad}),
-                      "longest_gap_s": round(max(gaps), 2) if gaps else None,
-                      "recovered_after_s": round(max((r["t0"] - t1 for r in bad), default=0), 1),
-                      "memory": mem[-1] if mem else "not reported", "paths_after": sorted({r["outcome"] for r in after}),
-                      # From 30 s after the install: everything must work again.
-                      "failed_after": sum(1 for r in recs if r["kind"] != "ips" and r["t0"] > t1 + 30 and r["outcome"].startswith("error")),
-                      "ips_test_outside": {k: sum(1 for r in ips if not (t0 - 5 <= r["t0"] <= t1 + 30) and r["outcome"].startswith("error") == (k == "blocked")) for k in ("answered", "blocked")},
-                      "result": "ok" if "is running" in log else log.strip().splitlines()[-1] if log.strip() else "?"}
-print(json.dumps(res))
-json.dump(res, open(f"{out}/summary-{m}.json", "w"), indent=1)
-PY
 
 # --- the modes ----------------------------------------------------------------------
 for m in $MODES; do
-	set_mode "$m" || continue
-	note "$m: ${SECS}s of load ($CONC workers on new connections, one ${BULK_MB} MB bulk download repeated, the IPS test signature every 5 s)"
-	if [[ $m == decrypt && -n $INSTALL ]]; then
-		[[ $INSTALL == restart ]] || r 'cat > /root/b.upgrade' <"$INSTALL"
-		run_load "$m" "$SECS" $((SECS / 3))
-	else
-		run_load "$m" "$SECS"
-	fi
-	s=$(cat "$OUT/summary-$m.json")
-	# Checks: no unexpected failures outside an install; the IPS test
-	# signature is seen only when decrypted.
-	python3 - "$s" "$m" "${INSTALL:+install}" <<'PY' || FAILS=$((FAILS + 1))
-import json, sys
-s, m, inst = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
-want = {"direct": "real-cert/direct", "observe": "real-cert/tlsd", "decrypt": "decrypted/tlsd"}[m]
-probs = []
-if s["requests_ok"] < 50: probs.append(f"only {s['requests_ok']} requests")
-if not (m == "decrypt" and inst):
-    other = {k: v for k, v in s["failures"].items() if not k.startswith("ips ")}
-    if s["requests_failed"] or other: probs.append(f"failures {other}")
-    if set(s["paths"]) != {want}: probs.append(f"paths {s['paths']}, want only {want}")
-ips = s["ips_test"]
-if m == "decrypt" and inst:
-    # During the install ngfwd restarts and traffic bypasses tlsd (fail-open),
-    # so the IPS can't see the test signature then; outside it, it must.
-    i = s["install"]
-    ips = i["ips_test_outside"]
-    if i["result"] != "ok": probs.append(f"install: {i['result']}")
-    if i["paths_after"] != [want]: probs.append(f"after the install: paths {i['paths_after']}, want only {want}")
-    if i["failed_after"]: probs.append(f"{i['failed_after']} failed request(s) from 30 s after the install")
-if m == "decrypt" and (ips["answered"] or not ips["blocked"]): probs.append(f"IPS test signature over decrypted HTTPS not blocked: {ips}")
-if m != "decrypt" and (ips["blocked"] or not ips["answered"]): probs.append(f"IPS test signature blocked without decryption (it can't see it): {ips}")
-if probs:
-    print("FAIL", m, "; ".join(probs)); sys.exit(1)
-print("ok", m)
-PY
+	run_mode "$m"
 done
-
-if [[ -n $SOAK ]]; then
-	set_mode decrypt
-	total=$(secs "$SOAK"); start=$(date +%s); n=0
-	note "soak: the decrypt workload for $SOAK, summarised every 10 minutes"
-	while (( $(date +%s) - start < total )); do
-		n=$((n + 1)); chunk=$(( total - ($(date +%s) - start) )); ((chunk > 600)) && chunk=600
-		run_load "soak-$(printf %03d $n)" "$chunk" >/dev/null
-		note "soak chunk $n: $(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(f"{s[\"requests_ok\"]} ok, {s[\"requests_failed\"]} failed, p95 {s[\"latency_ms\"][\"p95\"]} ms, cpu {s[\"cpu_pct\"]}, rss {s[\"rss_mb_max\"]}, avail {s[\"mem_available_mb_min\"]} MB, swap {s[\"swap_used_mb_max\"]} MB")' "$OUT/summary-soak-$(printf %03d $n).json")"
-	done
-fi
-
-cleanup
-note "done: $FAILS problem(s); results in $OUT"
-exit $((FAILS > 0))
+[[ -n ${ROLLBACK:-} && -n $INSTALL && $INSTALL != restart ]] && run_rollback
+[[ -n $SOAK ]] && run_soak "$SOAK"
+finish ""

@@ -131,4 +131,16 @@ run_suite() { # SCRIPT [args]
 run_suite tools/policy-test.sh
 run_suite tools/lab-test.sh -r inside
 echo "harness-test: $pass passed, $fail failed"
-((fail == 0))
+rc=0
+((fail == 0)) || rc=1
+# The TLS baseline harness: its HTTP checks and verdicts (Python), and its
+# run, verdict and soak steps against a stubbed appliance.
+echo "== deploy/appliance/test_baseline.py"
+if out=$(python3 -W error::ResourceWarning -m unittest deploy/appliance/test_baseline.py 2>&1); then
+	echo "test_baseline: $(grep -E '^Ran ' <<<"$out"), OK"
+else
+	echo "$out" | tail -30; echo "  FAIL test_baseline.py"; rc=1
+fi
+echo "== tools/baseline-lib-test.sh"
+tools/baseline-lib-test.sh || rc=1
+exit $rc

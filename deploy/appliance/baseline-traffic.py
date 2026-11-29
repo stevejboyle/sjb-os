@@ -16,8 +16,10 @@ tls-baseline.sh, on the appliance, in network namespaces behind the firewall.
       /SJB-IPS-TEST-CRITICAL. Every request is recorded: start, latency,
       outcome. The outcome says what it went through, by evidence: the
       certificate's issuer (the SJB-OS CA = decrypted) and the address the
-      server saw (the client's own = not through tlsd). Failures are recorded
-      by type, never folded into a timeout.
+      server saw (the client's own = not through tlsd). A request counts only
+      with status 200 and the whole body Content-Length promised; anything
+      else is error:PHASE:WHAT (tcp, tls, request or response; WHAT is the
+      exception or status-NNN, no-length, incomplete, malformed).
 """
 import http.server
 import json
@@ -81,38 +83,91 @@ def server(d):
     s.serve_forever()
 
 
+class BadResponse(Exception):
+    pass
+
+
+def parse_response(data):
+    """(status, headers, body) of an HTTP/1.x response read to EOF; raises
+    BadResponse when it is malformed."""
+    head, sep, body = data.partition(b"\r\n\r\n")
+    if not sep:
+        raise BadResponse("malformed")
+    lines = head.split(b"\r\n")
+    parts = lines[0].split(b" ", 2)
+    if len(parts) < 2 or not parts[0].startswith(b"HTTP/1.") or not parts[1].isdigit():
+        raise BadResponse("malformed")
+    headers = {}
+    for l in lines[1:]:
+        k, c, v = l.partition(b":")
+        if not c:
+            raise BadResponse("malformed")
+        headers[k.strip().lower().decode(errors="replace")] = v.strip().decode(errors="replace")
+    return int(parts[1]), headers, body
+
+
+def check_response(data):
+    """The payload of a complete 200 response; raises BadResponse naming what
+    is wrong (status-NNN, no-length, incomplete, malformed)."""
+    status, headers, body = parse_response(data)
+    if status != 200:
+        raise BadResponse(f"status-{status}")
+    n = headers.get("content-length")
+    if n is None or not n.isdigit():
+        raise BadResponse("no-length")
+    if len(body) != int(n):
+        # A TLS connection closed early (even cleanly) leaves a short body.
+        raise BadResponse("incomplete")
+    return len(data) - len(body), body
+
+
+def fetch(srv, ctx, path, timeout=10, me=None, connect=socket.create_connection, wrap=None):
+    """One request on a new connection. The record's outcome is the path it
+    took, by evidence (the certificate's issuer: the SJB-OS CA = decrypted;
+    the address the server saw: the client's own = not through tlsd), or
+    error:PHASE:WHAT. bytes is the payload, header_bytes the headers."""
+    wrap = wrap or ctx.wrap_socket
+    t0 = time.time()
+    step = "tcp"
+    try:
+        with connect((srv, 443), timeout=timeout) as raw:
+            me = me or raw.getsockname()[0]
+            t_tcp = time.time()
+            step = "tls"
+            with wrap(raw, server_hostname=NAME) as s:
+                t_tls = time.time()
+                issuer = dict(x[0] for x in s.getpeercert()["issuer"]).get("commonName", "?")
+                step = "request"
+                s.sendall(f"GET {path} HTTP/1.0\r\nHost: {NAME}\r\n\r\n".encode())
+                step = "response"
+                chunks = []
+                while c := s.recv(1 << 16):
+                    chunks.append(c)
+        data = b"".join(chunks)
+        hdr, body = check_response(data)
+        head = body[:200].decode(errors="replace")
+        via = "direct" if head.startswith(f"seen from {me}\n") else "tlsd" if head.startswith("seen from") else "?"
+        outcome = ("decrypted" if issuer.startswith("SJB-OS") else "real-cert") + "/" + via
+        return dict(t0=t0, tcp=t_tcp - t0, tls=t_tls - t0, total=time.time() - t0, bytes=len(body), header_bytes=hdr, outcome=outcome), me
+    except BadResponse as e:
+        return dict(t0=t0, total=time.time() - t0, bytes=0, outcome=f"error:response:{e}"), me
+    except Exception as e:
+        return dict(t0=t0, total=time.time() - t0, bytes=0, outcome=f"error:{step}:{type(e).__name__}"), me
+
+
 def load(srv, ca, secs, conc, bulk_mb, out):
     ctx = ssl.create_default_context(cafile=ca)
     stop = time.time() + float(secs)
     lock, recs = threading.Lock(), []
-    me = None
+    me = [None]
 
     def rec(**r):
         with lock:
             recs.append(r)
 
     def get(path, timeout=10):
-        nonlocal me
-        t0 = time.time()
-        try:
-            with socket.create_connection((srv, 443), timeout=timeout) as raw:
-                me = me or raw.getsockname()[0]
-                t_tcp = time.time()
-                with ctx.wrap_socket(raw, server_hostname=NAME) as s:
-                    t_tls = time.time()
-                    issuer = dict(x[0] for x in s.getpeercert()["issuer"]).get("commonName", "?")
-                    s.sendall(f"GET {path} HTTP/1.0\r\nHost: {NAME}\r\n\r\n".encode())
-                    first, n = b"", 0
-                    while c := s.recv(1 << 16):
-                        if len(first) < 200:
-                            first += c[:200]
-                        n += len(c)
-            body = first.decode(errors="replace")
-            via = "direct" if f"seen from {me}" in body else "tlsd" if "seen from" in body else "?"
-            outcome = ("decrypted" if issuer.startswith("SJB-OS") else "real-cert") + "/" + via
-            return dict(t0=t0, tcp=t_tcp - t0, tls=t_tls - t0, total=time.time() - t0, bytes=n, outcome=outcome)
-        except Exception as e:
-            return dict(t0=t0, total=time.time() - t0, bytes=0, outcome="error:" + type(e).__name__)
+        r, me[0] = fetch(srv, ctx, path, timeout, me[0])
+        return r
 
     def small():
         while time.time() < stop:
