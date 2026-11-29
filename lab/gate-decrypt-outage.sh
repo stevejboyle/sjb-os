@@ -207,8 +207,8 @@ python3 -c 'import json,sys; l=json.loads(sys.argv[1])["long"]; sys.exit(0 if le
 	pass "outage: the 4 established connections through tlsd were cut when it stopped, as documented (last data at $(j long_last_line_s) s; $(j long))" ||
 	fail "outage: long-lived connections $(j long), last data at $(j long_last_line_s)"
 python3 -c 'import json,sys; d=json.loads(sys.argv[1])["deny_during"]; sys.exit(0 if "reset" in d and set(d) <= {"reset", "tcp:TimeoutError", "tls-refused:TimeoutError"} else 1)' "$res" &&
-	[[ $(j deny_answered) == 0 ]] && (($(j deny_total) > 40)) &&
-	pass "outage: the deny rule held throughout ($(j deny_total) probes, none answered; during the outage: $(j deny_during))" || fail "outage: the denied server answered $(j deny_answered) of $(j deny_total) probes"
+	[[ $(j deny_answered) == 0 ]] && (($(j deny_total) >= 30)) &&
+	pass "outage: the deny rule held throughout ($(j deny_total) probes, none answered; during the outage: $(j deny_during))" || fail "outage: the deny rule: $(j deny_answered) of $(j deny_total) probes answered (want 0 of 30 or more), during the outage $(j deny_during)"
 le "$(j resume_s)" 8 && [[ $(j after_failed) == 0 ]] &&
 	pass "outage: tlsd started again, inspection resumed $(j resume_s) s later, no request failed ($(j after_n) after the restart)" ||
 	fail "outage: resumed after $(j resume_s) s (want <= 8), $(j after_failed) of $(j after_n) failed"

@@ -462,9 +462,15 @@ func join(client, loopIn, loopOut, server net.Conn) {
 	go cp(server, loopOut)
 	go cp(loopOut, server)
 	wg.Wait()
-	for _, c := range []net.Conn{client, loopIn, loopOut, server} {
-		c.Close()
-	}
+	client.Close()
+	server.Close()
+	// Every byte each loop leg sent has been read to EOF by the other end,
+	// so a reset loses nothing; closing them normally would leave the
+	// client's address and port held by a closing socket (FIN-WAIT,
+	// TIME_WAIT) in the loop, and the client's next connection from that
+	// port couldn't open its leg.
+	reset(loopIn)
+	reset(loopOut)
 }
 
 // certCache keeps forged certificates per server name.
