@@ -64,8 +64,20 @@ def server(d):
         allow_reuse_address = True
         request_queue_size = 256
 
+        # The TLS handshake runs in the connection's own thread, with a
+        # time limit. Wrapping the listening socket would do it in accept():
+        # one client whose hello never arrives (a firewall restart flushing
+        # conntrack mid-handshake) would then stop the server for everyone.
+        def process_request_thread(self, request, client_address):
+            try:
+                request.settimeout(15)
+                request = ctx.wrap_socket(request, server_side=True)
+            except (OSError, ssl.SSLError):
+                self.shutdown_request(request)
+                return
+            super().process_request_thread(request, client_address)
+
     s = S(("0.0.0.0", 443), H)
-    s.socket = ctx.wrap_socket(s.socket, server_side=True)
     s.serve_forever()
 
 

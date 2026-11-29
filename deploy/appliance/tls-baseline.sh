@@ -21,7 +21,9 @@
 #   INSTALL=FILE      install this .upgrade under the decrypt workload, a
 #                     third of the way in (as the online install does: fwctl
 #                     upgrade apply in its own unit); the installed version's
-#                     installer runs it
+#                     installer runs it. INSTALL=restart restarts ngfwd
+#                     instead (DUMP_TLSD=1 also records tlsd's goroutines
+#                     30 s after it)
 #   SOAK=24h          after the modes, run the decrypt workload this long,
 #                     summarised every 10 minutes
 #   OUT=DIR           results (default build/baseline-<time>)
@@ -164,6 +166,17 @@ set_mode() {
 	[[ $(fw $'show decryption\nexit\n') == *"$want"* ]] || bad "$m: show decryption isn't $want: $(fw $'show decryption\nexit\n' | grep -m1 state)"
 }
 
+# What the restart mode records before and 30 s after the restart.
+DIAG='echo "== host to server"; timeout 5 bash -c "</dev/tcp/10.88.0.2/443" && echo reachable || echo unreachable
+echo "== as sjb-tls"; timeout 5 setpriv --reuid=sjb-tls --regid=sjb-tls --clear-groups bash -c "</dev/tcp/10.88.0.2/443" && echo reachable || echo unreachable
+echo "== syn-sent"; ss -tanp state syn-sent | head -20
+echo "== conntrack to the server (zone 0)"; conntrack -L -p tcp --dport 443 -d 10.88.0.2 2>/dev/null | grep -v "zone=" | awk "{print \$4,\$5,\$6,\$7,\$8,\$9,\$10,\$11,\$12}" | sort | uniq -c | sort -rn | head -20
+echo "== conntrack -S"; conntrack -S
+echo "== ip rule"; ip rule
+echo "== table 197-199"; ip route show table 197; ip route show table 198; ip route show table 199
+echo "== counters"; nft list ruleset | grep -E "counter packets [1-9]" | head -60
+echo "== nft"; nft list ruleset'
+
 run_load() { # mode secs [install-at]
 	local m=$1 s=$2 at=${3:-} since
 	since=$(r 'date +%s')
@@ -172,8 +185,23 @@ run_load() { # mode secs [install-at]
 	r "nohup ip netns exec blc python3 /root/baseline-traffic.py load 10.88.0.2 /run/sjb-baseline/clients.pem $s $CONC $BULK_MB /root/load.json > /root/load.log 2>&1 &"
 	if [[ -n $at ]]; then
 		sleep "$at"
-		note "$m: installing $(basename "$INSTALL") under load (the installed $VERSION's installer)"
-		r "date +%s.%N > /root/install.t0; systemd-run --unit=sjb-upgrade-baseline --wait --collect --quiet /usr/local/sbin/fwctl upgrade apply /root/b.upgrade > /root/install.out 2>&1; date +%s.%N > /root/install.t1" >/dev/null 2>&1
+		if [[ $INSTALL == restart ]]; then
+			note "$m: restarting ngfwd under load"
+			r "$DIAG" >"$OUT/diag-before.txt" 2>&1
+			r "date +%s.%N > /root/install.t0; systemctl restart ngfwd > /root/install.out 2>&1 && echo \"ngfwd restarted and is running\" >> /root/install.out; date +%s.%N > /root/install.t1" >/dev/null 2>&1
+			sleep 30
+			r "$DIAG" >"$OUT/diag-after.txt" 2>&1
+			if [[ -n ${DUMP_TLSD:-} ]]; then
+				r 'p=$(systemctl show -p MainPID --value sjb-tlsd); top -b -n1 -H -p $p | head -30; grep -E "Threads|State" /proc/$p/status
+echo "== tlsd sockets by state"; ss -tanp | grep "pid=$p," | awk "{print \$1}" | sort | uniq -c
+for ns in sjbd-c sjbd-s; do echo "== $ns sockets by state"; ip netns exec $ns ss -tan | awk "{print \$1}" | sort | uniq -c; done
+echo "== tlsd upstream sockets"; ss -tanpi "( dport = :443 )" | grep -A1 "pid=$p," | head -20
+t=$(date +%s); kill -QUIT $p; sleep 3; journalctl -u sjb-tlsd --since @$t --no-pager -o cat' >"$OUT/tlsd-dump.txt" 2>&1
+			fi
+		else
+			note "$m: installing $(basename "$INSTALL") under load (the installed $VERSION's installer)"
+			r "date +%s.%N > /root/install.t0; systemd-run --unit=sjb-upgrade-baseline --wait --collect --quiet /usr/local/sbin/fwctl upgrade apply /root/b.upgrade > /root/install.out 2>&1; date +%s.%N > /root/install.t1" >/dev/null 2>&1
+		fi
 		for _ in $(seq 60); do [[ $(r 'systemctl is-active ngfwd' 2>/dev/null) == active ]] && break; sleep 2; done
 		r "cat /root/install.out; journalctl -u sjb-upgrade-baseline --no-pager -o cat | tail -20" >"$OUT/install.log" 2>&1
 	fi
@@ -242,6 +270,9 @@ if m == "decrypt" and os.path.exists(f"{out}/install-times.txt"):
                       "longest_gap_s": round(max(gaps), 2) if gaps else None,
                       "recovered_after_s": round(max((r["t0"] - t1 for r in bad), default=0), 1),
                       "memory": mem[-1] if mem else "not reported", "paths_after": sorted({r["outcome"] for r in after}),
+                      # From 30 s after the install: everything must work again.
+                      "failed_after": sum(1 for r in recs if r["kind"] != "ips" and r["t0"] > t1 + 30 and r["outcome"].startswith("error")),
+                      "ips_test_outside": {k: sum(1 for r in ips if not (t0 - 5 <= r["t0"] <= t1 + 30) and r["outcome"].startswith("error") == (k == "blocked")) for k in ("answered", "blocked")},
                       "result": "ok" if "is running" in log else log.strip().splitlines()[-1] if log.strip() else "?"}
 print(json.dumps(res))
 json.dump(res, open(f"{out}/summary-{m}.json", "w"), indent=1)
@@ -252,7 +283,7 @@ for m in $MODES; do
 	set_mode "$m" || continue
 	note "$m: ${SECS}s of load ($CONC workers on new connections, one ${BULK_MB} MB bulk download repeated, the IPS test signature every 5 s)"
 	if [[ $m == decrypt && -n $INSTALL ]]; then
-		r 'cat > /root/b.upgrade' <"$INSTALL"
+		[[ $INSTALL == restart ]] || r 'cat > /root/b.upgrade' <"$INSTALL"
 		run_load "$m" "$SECS" $((SECS / 3))
 	else
 		run_load "$m" "$SECS"
@@ -271,6 +302,14 @@ if not (m == "decrypt" and inst):
     if s["requests_failed"] or other: probs.append(f"failures {other}")
     if set(s["paths"]) != {want}: probs.append(f"paths {s['paths']}, want only {want}")
 ips = s["ips_test"]
+if m == "decrypt" and inst:
+    # During the install ngfwd restarts and traffic bypasses tlsd (fail-open),
+    # so the IPS can't see the test signature then; outside it, it must.
+    i = s["install"]
+    ips = i["ips_test_outside"]
+    if i["result"] != "ok": probs.append(f"install: {i['result']}")
+    if i["paths_after"] != [want]: probs.append(f"after the install: paths {i['paths_after']}, want only {want}")
+    if i["failed_after"]: probs.append(f"{i['failed_after']} failed request(s) from 30 s after the install")
 if m == "decrypt" and (ips["answered"] or not ips["blocked"]): probs.append(f"IPS test signature over decrypted HTTPS not blocked: {ips}")
 if m != "decrypt" and (ips["blocked"] or not ips["answered"]): probs.append(f"IPS test signature blocked without decryption (it can't see it): {ips}")
 if probs:

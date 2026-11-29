@@ -178,8 +178,11 @@ if [[ -n $NEWBUNDLE ]]; then
 	BASE_LIBC=$(root_run "dpkg-query -W -f='\${Version}' libc6")
 	# The admin enlarged the disk in ESXi before upgrading (0.9.18 grows the
 	# root into it at ngfwd's start).
+	# Enlarge to 20 GB, or by 4 GB when the base image is 20 GB already.
 	BASE_GB=$(root_gb)
-	qmon "block_resize d0 20G" >/dev/null
+	base_disk=$(( $(root_run "cat /sys/class/block/sda/size") * 512 >> 30 ))
+	GROW_TO=$(( base_disk < 20 ? 20 : base_disk + 4 ))
+	qmon "block_resize d0 ${GROW_TO}G" >/dev/null
 	root_run "cat > /tmp/new.upgrade" <"$NEWBUNDLE"
 	out=$(root_run fwctl upgrade apply /tmp/new.upgrade 2>&1)
 	NEWV=$(root_run cat /etc/ngfw-version)
@@ -189,8 +192,8 @@ if [[ -n $NEWBUNDLE ]]; then
 	echo "      ($BASE's installer ran this install; journald memory-pressure messages so far: ${mb:-?})"
 	gb=$(root_gb)
 	grown=$(root_run "journalctl -b --no-pager -o cat | grep 'root filesystem grown' | tail -1")
-	((gb >= 18)) && [[ $grown == *"root filesystem grown"* ]] &&
-		pass "the disk enlarged to 20 GB before the upgrade: the upgrade grew the root filesystem from ${BASE_GB} to ${gb} GB" || fail "growth on upgrade: ${BASE_GB} -> ${gb} GB / [$grown]"
+	((gb >= GROW_TO - 2)) && [[ $grown == *"root filesystem grown"* ]] &&
+		pass "the disk enlarged from ${base_disk} to ${GROW_TO} GB before the upgrade: the upgrade grew the root filesystem from ${BASE_GB} to ${gb} GB" || fail "growth on upgrade: ${BASE_GB} -> ${gb} GB / [$grown]"
 	sw=$(swap_state)
 	[[ $sw == on ]] && pass "the upgrade turned on the 1 GB swap file (/var/swap, swappiness 10)" || fail "swap after the upgrade: $sw"
 	check_os_installed "upgrade from $BASE"
