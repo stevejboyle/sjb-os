@@ -1800,7 +1800,7 @@ exit
 		pass "request system upgrade install: now SJB-OS $V3; the downloaded bundle is cleaned up" ||
 		{ fail "online install (ssh rc $inrc): [$(tail -c 400 <<<"$out")] / $(root_run cat /etc/ngfw-version) / $(grep -A3 '"history"' <<<"$st" | head -4) $(grep '"result"' <<<"$st" | tail -2) / $su"
 		  root_run 'ls -la /var/lib/sjb-os/incoming/; journalctl -u ngfwd -u sshd -u "sjb-upgrade*" --since "-10min" --no-pager | tail -40'; }
-	mem_ok "online install of $V3 ($(($(wc -c <"$WORK/v3.upgrade") >> 20)) MB bundle, by $NEWV's installer)" "$(root_run "journalctl -u sjb-upgrade --since '-15min' --no-pager -o cat | grep 'install memory' | tail -1; ls /var/lib/sjb-os/staging 2>&1 | grep -q 'No such file' || echo 'install memory: staging left'")"
+	mem_ok "online install of $V3 ($(($(wc -c <"$WORK/v3.upgrade") >> 20)) MB bundle, by $ORIG's installer)" "$(root_run "journalctl -u sjb-upgrade --since '-15min' --no-pager -o cat | grep 'install memory' | tail -1; ls /var/lib/sjb-os/staging 2>&1 | grep -q 'No such file' || echo 'install memory: staging left'")"
 	for _ in $(seq 60); do [[ $(root_run fwctl upgrade status) == *"RECOVERY REQUIRED"* ]] && break; sleep 3; done
 	ver=$(cli_run show version)
 	[[ $ver == *"RECOVERY REQUIRED"*"OS packages didn't install"* ]] &&
