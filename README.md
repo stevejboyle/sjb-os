@@ -240,6 +240,11 @@ on Steve's own ESXi lab):
   recovery) is measured under concurrent load in the lab gate, and a
   baseline harness compares direct, observe and decrypt modes with the IPS
   on (`deploy/appliance/tls-baseline.sh`).
+- TLS components activated on upgrade (0.9.18-r03): an upgrade, rollback
+  or recovery that changes tlsd or its loop restarts them (connections
+  through tlsd are cut; new ones fail open meanwhile) and checks the
+  replacement is running; the baseline harness rejects incomplete HTTP
+  responses and holds every soak chunk to the same verdict.
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).
