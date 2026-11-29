@@ -407,6 +407,14 @@ func New(d *daemon.Daemon, o Options) http.Handler {
 	mux.HandleFunc("POST /ui/api/upgrade/start", s.auth(accounts.NeedChange(accounts.Upgrades), s.upgradeStart))
 	mux.HandleFunc("POST /ui/api/upgrade/rollback", s.auth(accounts.NeedChange(accounts.Upgrades), s.upgradeRollback))
 	mux.HandleFunc("POST /ui/api/reboot", s.auth(accounts.NeedChange(accounts.Upgrades), s.reboot))
+	mux.HandleFunc("GET /ui/api/disk", s.auth(accounts.NeedView(accounts.Upgrades), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
+		v, err := s.d.DiskStatus()
+		reply(w, v, err)
+	}))
+	mux.HandleFunc("POST /ui/api/disk/grow", s.auth(accounts.NeedChange(accounts.Upgrades), func(w http.ResponseWriter, r *http.Request, ss *session, _ string) {
+		v, err := s.d.GrowDisk(ss.caller())
+		reply(w, v, err)
+	}))
 	mux.HandleFunc("GET /ui/api/time", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
 		reply(w, s.d.Time(), nil)
 	}))

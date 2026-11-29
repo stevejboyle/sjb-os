@@ -45,17 +45,20 @@ var ErrInvalid = errors.New("invalid")
 
 // Daemon is the commit and tag engine.
 type Daemon struct {
-	geo     *geoState    // the country database (nil: geo-blocking unavailable)
-	reboot  func() error // nil: systemctl reboot
-	mu      sync.Mutex
-	store   *store.Store
-	tags    *tags.Registry
-	nft     nft.Runner
-	ct      conntrack.Flusher
-	log     *slog.Logger
-	Now     func() time.Time
-	sets    map[string]string // tag -> nft set name in the running ruleset
-	pending *pending          // commit awaiting confirmation
+	geo    *geoState    // the country database (nil: geo-blocking unavailable)
+	reboot func() error // nil: systemctl reboot
+	// diskRoot and diskGrow replace / and sjb-migrate grow (tests).
+	diskRoot string
+	diskGrow func() ([]byte, error)
+	mu       sync.Mutex
+	store    *store.Store
+	tags     *tags.Registry
+	nft      nft.Runner
+	ct       conntrack.Flusher
+	log      *slog.Logger
+	Now      func() time.Time
+	sets     map[string]string // tag -> nft set name in the running ruleset
+	pending  *pending          // commit awaiting confirmation
 
 	appid       appid.Source
 	dhcp        dhcp.Runner

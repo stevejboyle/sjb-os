@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/stevejboyle/sjb-os/internal/sysdisk"
 )
 
 // ReadSystem reads uptime, CPU time, load, memory and the free space of
@@ -27,6 +29,9 @@ func ReadSystem(root string, mounts []string) System {
 	}
 	readCPU(filepath.Join(root, "proc/stat"), &s)
 	readMem(filepath.Join(root, "proc/meminfo"), &s)
+	if ds, err := sysdisk.Read(root); err == nil {
+		s.DiskUnallocated = ds.UnallocatedBytes
+	}
 	for _, m := range mounts {
 		var st syscall.Statfs_t
 		if err := syscall.Statfs(filepath.Join(root, m), &st); err != nil {

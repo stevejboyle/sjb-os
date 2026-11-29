@@ -36,6 +36,8 @@ const shellHelp = `SJB-OS commands:
   show status                 running revision, uncommitted changes, pending confirm
   show version                SJB-OS version, upgrade history, OS packages
                               and whether a reboot is needed
+  show system disk            the disk's size, free space and swap, and space an
+                              enlarged disk hasn't put to use yet
   show system time            the clock, whether NTP has synchronized it, and the
                               servers (set system ntp-servers)
   show system updates         the update server, the last check, and a
@@ -134,6 +136,9 @@ const shellHelp = `SJB-OS commands:
   request system upgrade install
                               install the downloaded release (show system
                               updates says which); ngfwd restarts
+  request system disk grow    grow the root filesystem into space the disk gained
+                              (enlarged in ESXi) and add the swap file; traffic
+                              keeps flowing
   request system reboot       restart the appliance (onto a kernel an upgrade
                               installed: show version says when); traffic
                               stops for about a minute
@@ -542,6 +547,8 @@ func runShellLine(line string, in io.Reader) error {
 			return requestGeoIPUpdate()
 		case "system reboot":
 			return requestReboot(in)
+		case "system disk grow":
+			return requestDiskGrow(in)
 		case "system upgrade check":
 			return requestUpgradeCheck()
 		case "system upgrade install":
@@ -553,7 +560,7 @@ func runShellLine(line string, in io.Reader) error {
 		case "decryption learned clear":
 			return requestDecryptionLearnedClear()
 		}
-		return fmt.Errorf("request ips update | geoip update | system reboot | system upgrade check|install | decryption ca generate | decryption ca import | decryption learned clear | management-certificate import|self-signed | log-forwarding test NAME | snmp credential ... | api-key add|delete ... | backup ... | user ... | role ...")
+		return fmt.Errorf("request ips update | geoip update | system reboot | system disk grow | system upgrade check|install | decryption ca generate | decryption ca import | decryption learned clear | management-certificate import|self-signed | log-forwarding test NAME | snmp credential ... | api-key add|delete ... | backup ... | user ... | role ...")
 	case "ping":
 		return pingCmd(rest)
 	case "passwd":
@@ -583,6 +590,8 @@ func showCmd(args []string) error {
 		return showUpdates()
 	case what == "system" && len(rest) == 1 && rest[0] == "time":
 		return showTime()
+	case what == "system" && len(rest) == 1 && rest[0] == "disk":
+		return showDisk()
 	case (what == "running" || what == "candidate") && len(rest) == 0:
 		return dispatch("show", []string{what})
 	case what == "diff" && len(rest) == 0:

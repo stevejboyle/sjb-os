@@ -30,6 +30,66 @@ log() { echo "sjb-migrate: $*"; }
 # version_lt A B: A sorts before B (Debian version rules: 0.7.0-r01 < 0.8.0).
 version_lt() { dpkg --compare-versions "$1" lt "$2"; }
 
+# grow_root: fill the disk with the root partition and its filesystem when
+# the disk is bigger (enlarged in ESXi, 0.9.18). Only the root partition;
+# growpart says NOCHANGE when there is nothing to do. Never fails apply.
+grow_root() {
+	command -v growpart >/dev/null || { log "can't grow the disk: growpart is missing"; return 0; }
+	local root disk part out
+	root=$(findmnt -no SOURCE / 2>/dev/null) || return 0
+	[[ $root == /dev/* && -b $root && -e /sys/class/block/${root##*/}/partition ]] || return 0
+	disk=$(lsblk -no PKNAME "$root" 2>/dev/null | head -1)
+	[[ -n $disk ]] || return 0
+	part=$(cat "/sys/class/block/${root##*/}/partition")
+	# Pick up a size changed while the VM runs.
+	if [[ -w /sys/class/block/$disk/device/rescan ]]; then echo 1 >"/sys/class/block/$disk/device/rescan" 2>/dev/null || true; fi
+	if out=$(growpart "/dev/$disk" "$part" 2>&1); then
+		if resize2fs "$root" >/dev/null 2>&1; then
+			log "root filesystem grown to $(df -BG --output=size / | tail -1 | tr -d ' ')B"
+		else
+			log "the root partition grew but resize2fs failed; run \`request system disk grow\` again"
+		fi
+	elif [[ $out != *NOCHANGE* ]]; then
+		log "couldn't grow the root partition: $(tail -1 <<<"$out")"
+	fi
+}
+
+# make_swap: the swap file (0.9.17-r03).
+make_swap() {
+	# A swap file: with none, an appliance short of memory stops responding
+	# instead of slowing down (an install froze one with 4 GB, the IPS and
+	# TLS decryption). 1 GB, made once, and only with 4 GB of disk free (3 GB
+	# left after it).
+	if [[ -f /etc/systemd/system/var-swap.swap ]]; then
+		if [[ ! -e $SWAP ]]; then
+			local avail
+			avail=$(df --output=avail -B1M / | tail -1 | tr -d ' ')
+			if (( avail >= 4096 )); then
+				rm -f "$SWAP.new"
+				if fallocate -l 1G "$SWAP.new" && chmod 600 "$SWAP.new" && mkswap -q "$SWAP.new" >/dev/null && mv "$SWAP.new" "$SWAP"; then
+					log "1 GB swap file created ($SWAP)"
+				else
+					rm -f "$SWAP.new"
+					log "couldn't create the swap file; continuing without one"
+				fi
+			else
+				log "no swap file: ${avail} MB of disk free, 4096 needed"
+			fi
+		fi
+		if [[ -e $SWAP ]]; then
+			systemctl -q is-enabled var-swap.swap 2>/dev/null || systemctl enable --quiet var-swap.swap || log "couldn't enable the swap file"
+			systemctl -q is-active var-swap.swap 2>/dev/null || systemctl start --no-block var-swap.swap || log "couldn't start the swap file"
+		fi
+		[[ -f /etc/sysctl.d/91-sjb-swap.conf ]] && sysctl -q -p /etc/sysctl.d/91-sjb-swap.conf >/dev/null || true
+	fi
+}
+
+# grow: the disk and the swap file now (request system disk grow).
+grow() {
+	grow_root
+	make_swap
+}
+
 apply() {
 	# The CLI's admins may use ngfwd's management socket; nobody else.
 	getent group "$GROUP" >/dev/null || { groupadd --system "$GROUP"; log "created group $GROUP"; }
@@ -127,31 +187,10 @@ SH
 			--description="SJB-OS bundled packages" /usr/local/sbin/sjb-packages || true
 	fi
 
-	# A swap file: with none, an appliance short of memory stops responding
-	# instead of slowing down (an install froze one with 4 GB, the IPS and
-	# TLS decryption). 1 GB, made once, and only with 3 GB of disk to spare.
-	if [[ -f /etc/systemd/system/var-swap.swap ]]; then
-		if [[ ! -e $SWAP ]]; then
-			local avail
-			avail=$(df --output=avail -B1M / | tail -1 | tr -d ' ')
-			if (( avail >= 4096 )); then
-				rm -f "$SWAP.new"
-				if fallocate -l 1G "$SWAP.new" && chmod 600 "$SWAP.new" && mkswap -q "$SWAP.new" >/dev/null && mv "$SWAP.new" "$SWAP"; then
-					log "1 GB swap file created ($SWAP)"
-				else
-					rm -f "$SWAP.new"
-					log "couldn't create the swap file; continuing without one"
-				fi
-			else
-				log "no swap file: ${avail} MB of disk free, 4096 needed"
-			fi
-		fi
-		if [[ -e $SWAP ]]; then
-			systemctl -q is-enabled var-swap.swap 2>/dev/null || systemctl enable --quiet var-swap.swap || log "couldn't enable the swap file"
-			systemctl -q is-active var-swap.swap 2>/dev/null || systemctl start --no-block var-swap.swap || log "couldn't start the swap file"
-		fi
-		[[ -f /etc/sysctl.d/91-sjb-swap.conf ]] && sysctl -q -p /etc/sysctl.d/91-sjb-swap.conf >/dev/null || true
-	fi
+	# The disk first (an admin may have enlarged it in ESXi), then the swap
+	# file, which needs the room.
+	grow_root
+	make_swap
 
 	# App Identification (appidd) runs from boot once a bundle has shipped it.
 	if [[ -x /usr/local/sbin/appidd ]] && ! systemctl -q is-enabled appidd 2>/dev/null; then
@@ -271,6 +310,7 @@ undo() {
 case ${1:-apply} in
 apply) apply ;;
 undo) undo "${2:-}" ;;
+grow) grow ;;
 finish) ;; # left over from an earlier version's timer: nothing to do
-*) echo "usage: sjb-migrate [apply|undo [TARGET-VERSION]]" >&2; exit 2 ;;
+*) echo "usage: sjb-migrate [apply|grow|undo [TARGET-VERSION]]" >&2; exit 2 ;;
 esac

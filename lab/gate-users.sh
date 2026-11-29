@@ -82,6 +82,7 @@ check "swap file: nothing half-made left" test ! -e /var/swap.new
 SWAP_INODE=$(stat -c %i /var/swap 2>/dev/null)
 migrate apply >/tmp/migrate.log 2>&1 || fail "sjb-migrate apply (second run): $(cat /tmp/migrate.log)"
 check "swap file: kept as it is by the next start" test "$(stat -c %i /var/swap 2>/dev/null)" = "$SWAP_INODE"
+check "sjb-migrate grow: a container has no partitioned root; it does nothing and succeeds" bash -c "PATH=$STUBS:\$PATH $SRC/deploy/appliance/rootfs/usr/local/sbin/sjb-migrate grow"
 check "admin's shell is the captive CLI" test "$(getent passwd admin | cut -d: -f7)" = /usr/lib/sjb-os/login-shell
 check "sshd PAM uses the lockout stack" grep -qx '@include sjb-auth' /etc/pam.d/sshd
 check "console PAM uses the lockout stack" grep -qx '@include sjb-auth-console' /etc/pam.d/login

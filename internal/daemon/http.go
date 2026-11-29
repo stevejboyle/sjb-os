@@ -341,6 +341,14 @@ func (d *Daemon) mgmtRoutes() []mgmtRoute {
 		{"POST /v1/reboot", change(accounts.Upgrades), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
 			reply(w, map[string]bool{"rebooting": true}, d.Reboot(c))
 		}},
+		{"GET /v1/system/disk", view(accounts.Upgrades), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
+			v, err := d.DiskStatus()
+			reply(w, v, err)
+		}},
+		{"POST /v1/system/disk/grow", change(accounts.Upgrades), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
+			v, err := d.GrowDisk(c)
+			reply(w, v, err)
+		}},
 		{"GET /v1/logforwarding", view(accounts.Logging), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
 			reply(w, d.LogForwarding(), nil)
 		}},

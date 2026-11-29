@@ -2277,6 +2277,31 @@ function osPackagesPanel(up) {
         h("tbody", {}, pk.changes.map((c) => h("tr", {}, h("td", {}, c.package), h("td", {}, c.from), h("td", {}, c.to), h("td", {}, c.security ? "security" : ""))))))) : null);
 }
 
+// diskPanel: the disk, free space and swap; when the disk was enlarged
+// (in ESXi) and the root filesystem hasn't taken the space yet, a Grow
+// button for those who may change upgrades (0.9.18).
+function diskPanel(d) {
+  if (!d) return null;
+  if (d.error) return h("section", { class: "panel" }, h("h2", {}, "Disk"), h("p", { class: "muted" }, d.error));
+  const gb = (n) => `${(n / 2 ** 30).toFixed(1)} GB`;
+  const msg = h("div", { class: "muted" });
+  const grow = d.unallocated_bytes > 0 && can("upgrades", "change") ? h("button", { onclick: () => confirmDialog("Grow the disk?",
+    `The root filesystem grows into the ${gb(d.unallocated_bytes)} the disk has gained, and the swap file is added if there's room. Traffic keeps flowing.`, async () => {
+      msg.textContent = "Growing…";
+      try {
+        const r = await api("POST", "disk/grow", {});
+        toast((r.log || []).join("; ") || "Nothing to do.");
+        route();
+      } catch (e) { msg.textContent = e.message; }
+    }, "Grow") }, "Grow disk") : null;
+  return h("section", { class: "panel" }, h("h2", {}, "Disk"),
+    h("p", {}, `${gb(d.disk_bytes)} disk; root filesystem ${gb(d.root_bytes)}, ${gb(d.root_free_bytes)} free. `,
+      d.swap_total_bytes > 0 ? `Swap ${gb(d.swap_total_bytes)}, ${gb(d.swap_free_bytes)} free.` : h("span", { class: "muted" }, "No swap (the swap file needs 4 GB of disk free).")),
+    d.unallocated_bytes > 0 ? h("div", { class: "notice warn" }, h("strong", {}, `${gb(d.unallocated_bytes)} of the disk isn't in use yet. `),
+      "It was enlarged; growing puts the space in the root filesystem (it also happens at the next restart). ", grow) : null,
+    msg);
+}
+
 // onlineUpdatesPanel: the update server, the last check, and the
 // downloaded release with its Install button.
 function onlineUpdatesPanel(u, installed) {
@@ -2313,10 +2338,11 @@ function onlineUpdatesPanel(u, installed) {
 }
 
 async function pageSystem() {
-  let up = null, upd = null;
+  let up = null, upd = null, disk = null;
   if (can("upgrades")) {
     try { up = await api("GET", "upgrade"); } catch (e) { up = { error: e.message }; }
     try { upd = await api("GET", "updates"); } catch (e) { upd = { error: e.message }; }
+    try { disk = await api("GET", "disk"); } catch (e) { disk = { error: e.message }; }
   }
   const file = h("input", { type: "file", accept: ".upgrade" });
   const status = h("div", { class: "muted" });
@@ -2343,6 +2369,7 @@ async function pageSystem() {
   const history = (up && up.history) || [];
   return h("div", {},
     h("div", { class: "page-head" }, h("h1", {}, "Administration")),
+    diskPanel(disk),
     !up ? null : h("section", { class: "panel" }, h("h2", {}, "Upgrade"),
       up.error ? h("p", { class: "error" }, up.error) : h("div", {},
         h("p", {}, `Installed: SJB-OS ${up.version}.`, up.in_progress ? h("strong", {}, " An upgrade is in progress.") : null),

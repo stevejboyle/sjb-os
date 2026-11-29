@@ -91,7 +91,10 @@ type System struct {
 	MemAvailable  uint64             `json:"mem_available_bytes"`
 	SwapTotal     uint64             `json:"swap_total_bytes"`
 	SwapFree      uint64             `json:"swap_free_bytes"`
-	Disks         []Disk             `json:"disks"`
+	// DiskUnallocated is root-disk space after the root partition (the
+	// disk was enlarged; sjb-migrate grow takes it).
+	DiskUnallocated uint64 `json:"disk_unallocated_bytes"`
+	Disks           []Disk `json:"disks"`
 	// OS is the state of the Debian packages upgrades install (nil when
 	// unknown, such as off the appliance).
 	OS *OS `json:"os,omitempty"`

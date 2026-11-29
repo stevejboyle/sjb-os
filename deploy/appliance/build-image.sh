@@ -11,7 +11,7 @@ CACHE=$SRC/build/cache
 WORK=$(mktemp -d)
 MNT=$WORK/mnt
 NAME=sjb-os
-DISK_GB=8
+DISK_GB=20
 IMG_URL=https://cloud.debian.org/images/cloud/trixie/latest
 IMG=debian-13-generic-amd64.qcow2
 
