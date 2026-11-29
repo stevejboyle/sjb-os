@@ -322,6 +322,11 @@ stream:
   # would skip those packets.
   checksum-validation: no
   inline: auto
+  # No drops of Suricata's own: the firewall decides (nfq mode accept). The
+  # inline default drops packets the stream engine thinks invalid, which
+  # included SYNs reusing a recent flow's ports: tlsd's leg round the loop
+  # then timed out and allowed connections were reset (0.9.18-r02).
+  drop-invalid: no
   reassembly:
     memcap: 256mb
     depth: 1mb

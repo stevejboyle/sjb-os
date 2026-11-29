@@ -1467,6 +1467,20 @@ else
 	[[ $ldg == *decrypted*shop.example*10.86.0.2*GB*"AS64503 Boot Test GB Net"* ]] &&
 		pass "show log decryption where dst_country = GB: the server's country and AS" || fail "decryption log geo: ${ldg: -400}"
 fi
+# A burst of short connections through tlsd and the IPS, in observe mode
+# (0.9.18-r02): Suricata's stream engine dropped SYNs that reused a recent
+# flow's ports (stream.drop-invalid), tlsd's leg round the loop timed out
+# and an allowed connection was reset as "blocked". None may fail now.
+script=$'configure\nset system decryption observe\ncommit -m "boot test: observe burst"\nexit\nexit\n'
+retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+for _ in $(seq 20); do [[ $(cli_run show decryption) == *OBSERVING* && $(cli_run show ips) == *INSPECTING* ]] && break; sleep 3; done
+since=$(root_run 'date +%s')
+bu=$(root_run "ip netns exec dcc python3 /root/decrypt-traffic.py burst shop.example 10.86.0.2 /etc/ssl/sjb-boottest/testca.crt 400 6")
+nb=$(root_run "journalctl -u sjb-tlsd --since @$since --no-pager -o cat | grep -c '\"decision\":\"blocked\"'")
+[[ $bu == ok=400 && ${nb:-0} == 0 ]] && pass "observe with the IPS: a burst of 400 new connections (6 at a time) all answered, none logged blocked" ||
+	fail "observe burst: $bu, $nb logged blocked; $(root_run "journalctl -u sjb-tlsd --since @$since --no-pager -o cat | grep -m2 blocked" | cut -c1-300)"
+script=$'configure\ndelete system decryption\ncommit -m "boot test: decrypt again"\nexit\nexit\n'
+retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 uj=$(ui "$UI/ui/api/decryption")
 [[ $uj == *'"state":"'* && $uj == *'"fingerprint":"'* && $uj != *PRIVATE* ]] && pass "web UI: decryption status" || fail "ui decryption: ${uj:0:200}"
 # Fail-open: tlsd stopped, connections take the normal path; ngfwd starts it again.

@@ -9,6 +9,10 @@
                                                the CA file; prints the answer and
                                                "| issuer: CN", or ERROR: reason, or
                                                "blocked" when no answer comes
+  boot-decrypt-traffic.py burst NAME ADDR CA N WORKERS
+                                               N short requests from WORKERS threads, each
+                                               on a new connection (source ports reused
+                                               quickly); prints a count per outcome
 """
 import http.server
 import socket
@@ -73,8 +77,41 @@ def client(name, addr, ca, path):
         print("ERROR:", type(e).__name__, e)
 
 
+def burst(name, addr, ca, n, workers):
+    import threading
+    ctx = ssl.create_default_context(cafile=ca)
+    left, lock, counts = [int(n)], threading.Lock(), {}
+
+    def one():
+        while True:
+            with lock:
+                if left[0] <= 0:
+                    return
+                left[0] -= 1
+            try:
+                with socket.create_connection((addr, 443), timeout=8) as raw, ctx.wrap_socket(raw, server_hostname=name) as s:
+                    s.sendall(f"GET /burst HTTP/1.0\r\nHost: {name}\r\n\r\n".encode())
+                    data = b""
+                    while chunk := s.recv(4096):
+                        data += chunk
+                k = "ok" if b"seen from" in data else "empty"
+            except Exception as e:  # noqa: BLE001 (test tooling: count any failure)
+                k = type(e).__name__
+            with lock:
+                counts[k] = counts.get(k, 0) + 1
+
+    ts = [threading.Thread(target=one) for _ in range(int(workers))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    print(" ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "server":
         server(sys.argv[2])
+    elif sys.argv[1] == "burst":
+        burst(*sys.argv[2:7])
     else:
         client(*sys.argv[2:6])
