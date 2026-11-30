@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,7 +25,13 @@ const (
 
 // tlsHost is what activation needs from the system; tests fake it.
 type tlsHost struct {
-	state   func(unit string) string // systemctl is-active output
+	state func(unit string) string // systemctl is-active output
+	// intended: whether decryption should run, from the config, not from
+	// tlsd's state (a tlsd that failed to start is not decryption off).
+	intended func() (bool, error)
+	// enabled: systemctl is-enabled, which ngfwd keeps in step with the
+	// config; recovery uses it, as it runs before ngfwd answers.
+	enabled func(unit string) bool
 	mainPID func(unit string) int
 	exe     func(pid int) string // /proc/PID/exe target
 	run     func(args ...string) error
@@ -41,6 +48,10 @@ func realTLSHost() tlsHost {
 		state: func(unit string) string {
 			out, _ := exec.Command("systemctl", "is-active", unit).Output()
 			return strings.TrimSpace(string(out))
+		},
+		intended: decryptionIntended,
+		enabled: func(unit string) bool {
+			return exec.Command("systemctl", "-q", "is-enabled", unit).Run() == nil
 		},
 		mainPID: func(unit string) int {
 			out, _ := exec.Command("systemctl", "show", "-p", "MainPID", "--value", unit).Output()
@@ -80,10 +91,37 @@ func (c tlsChangeUnits) list() []string {
 
 type tlsChangeUnits upgrade.TLSChange
 
-func (h tlsHost) activate(c upgrade.TLSChange) (string, error) {
-	if !running(h.state(tlsdUnit)) {
-		return "TLS decryption isn't running: tlsd starts on the new version when it is turned on", nil
+// decryptionIntended asks ngfwd whether its running config decrypts (the
+// same test that makes ngfwd start or stop tlsd).
+func decryptionIntended() (bool, error) {
+	out, err := call("GET", "/v1/decryption", nil)
+	if err != nil {
+		return false, err
 	}
+	var st struct {
+		InUse *bool `json:"in_use"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return false, err
+	}
+	if st.InUse == nil {
+		return false, fmt.Errorf("ngfwd's decryption status has no in_use field")
+	}
+	return *st.InUse, nil
+}
+
+func (h tlsHost) activate(c upgrade.TLSChange) (string, error) {
+	want, err := h.intended()
+	if err != nil {
+		return "", fmt.Errorf("can't tell whether TLS decryption should run: %w", err)
+	}
+	if !want {
+		// Off in the config: nothing to start (ngfwd stops a tlsd that
+		// still runs); tlsd starts on this version when it is turned on.
+		return "TLS decryption is off: tlsd starts on the installed version when it is turned on", nil
+	}
+	// From here tlsd must end up running the installed version, whatever
+	// state it is in now: failed or stopped is a fault, not "off".
 	// The new ngfwd restarts a tlsd left on a replaced binary when it
 	// starts; when only tlsd changed, give that a moment rather than
 	// restarting it twice.
@@ -158,7 +196,9 @@ func (h tlsHost) fresh(since time.Time) (int, bool) {
 }
 
 func (h tlsHost) queue(c upgrade.TLSChange) (string, error) {
-	if !running(h.state(tlsdUnit)) {
+	// Recovery runs before ngfwd answers: ngfwd's enabling of the unit
+	// stands for the config's intent.
+	if !h.enabled(tlsdUnit) && !running(h.state(tlsdUnit)) {
 		return "", nil
 	}
 	units := tlsChangeUnits(c).list()

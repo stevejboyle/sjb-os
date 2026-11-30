@@ -13,6 +13,8 @@ import (
 // fakeTLS is a system where tlsd runs as process pid until a restart, which
 // starts newPID (0: it fails to start).
 type fakeTLS struct {
+	off     bool // decryption off in the config
+	noAPI   bool // ngfwd doesn't answer
 	state   string
 	pid     int
 	newPID  int
@@ -30,6 +32,13 @@ func (f *fakeTLS) host() tlsHost {
 			}
 			return f.state
 		},
+		intended: func() (bool, error) {
+			if f.noAPI {
+				return false, errors.New("ngfwd isn't answering")
+			}
+			return !f.off, nil
+		},
+		enabled: func(string) bool { return !f.off },
 		mainPID: func(string) int { return f.pid },
 		exe: func(pid int) string {
 			if pid == f.newPID && f.newExe != "" {
@@ -46,6 +55,7 @@ func (f *fakeTLS) host() tlsHost {
 				} else {
 					f.pid = f.newPID
 					f.started = f.now
+					f.state = "active"
 				}
 			}
 			return nil
@@ -75,7 +85,16 @@ func TestActivateTLS(t *testing.T) {
 		wantErr  string
 		wantMsg  string
 	}{
-		{"decryption off", fakeTLS{state: "inactive"}, daemon, "", "", "isn't running"},
+		{"decryption off", fakeTLS{off: true, state: "inactive"}, daemon, "", "", "is off"},
+		// Off in the config, whatever tlsd's state: left alone.
+		{"decryption off, tlsd failed", fakeTLS{off: true, state: "failed"}, daemon, "", "", "is off"},
+		// On in the config: a failed or stopped tlsd is a fault to repair,
+		// not "decryption off".
+		{"decryption on, tlsd failed, the replacement starts", fakeTLS{state: "failed", newPID: 11}, daemon, "restart sjb-tlsd.service", "", "process 11"},
+		{"decryption on, tlsd failed, the replacement fails", fakeTLS{state: "failed"}, daemon, "restart sjb-tlsd.service", "tlsd is failed", ""},
+		{"decryption on, tlsd stopped, the replacement fails", fakeTLS{state: "inactive"}, daemon, "restart sjb-tlsd.service", "tlsd is failed", ""},
+		{"decryption on, tlsd starting", fakeTLS{state: "activating", pid: 10, newPID: 11}, daemon, "restart sjb-tlsd.service", "", "process 11"},
+		{"intent unknown", fakeTLS{noAPI: true, state: "active", pid: 10, newPID: 11}, daemon, "", "can't tell whether", ""},
 		{"new tlsd", fakeTLS{state: "active", pid: 10, newPID: 11}, daemon, "restart sjb-tlsd.service", "", "process 11"},
 		{"new loop: loop first, then tlsd", fakeTLS{state: "active", pid: 10, newPID: 11}, both, "restart sjb-decrypt-net.service sjb-tlsd.service", "", "tlsd and its loop"},
 		{"replacement fails to start", fakeTLS{state: "active", pid: 10}, daemon, "restart sjb-tlsd.service", "tlsd is failed", ""},
@@ -95,7 +114,7 @@ func TestActivateTLS(t *testing.T) {
 			if tc.wantErr == "" && (err != nil || !strings.Contains(msg, tc.wantMsg)) {
 				t.Fatalf("got %q, %v; want %q", msg, err, tc.wantMsg)
 			}
-			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "can't listen")) {
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr) || (!f.noAPI && !strings.Contains(err.Error(), "can't listen"))) {
 				t.Fatalf("got %q, %v; want an error with %q and tlsd's log", msg, err, tc.wantErr)
 			}
 		})
@@ -139,9 +158,14 @@ func TestActivateTLSWantsFreshStatus(t *testing.T) {
 }
 
 func TestQueueTLS(t *testing.T) {
-	f := fakeTLS{state: "inactive"}
+	f := fakeTLS{off: true, state: "inactive"}
 	if msg, err := f.host().queue(upgrade.TLSChange{Daemon: true}); err != nil || msg != "" || len(f.runs) != 0 {
 		t.Fatalf("decryption off: %q %v %v", msg, err, f.runs)
+	}
+	// Enabled (decryption on) but failed: recovery queues the restart too.
+	f = fakeTLS{state: "failed"}
+	if msg, err := f.host().queue(upgrade.TLSChange{Daemon: true}); err != nil || msg == "" || len(f.runs) != 1 {
+		t.Fatalf("enabled, failed: %q %v %v", msg, err, f.runs)
 	}
 	f = fakeTLS{state: "active", pid: 10, newPID: 11}
 	if msg, err := f.host().queue(upgrade.TLSChange{Loop: true}); err != nil || msg == "" || strings.Join(f.runs[0], " ") != "--no-block restart sjb-decrypt-net.service sjb-tlsd.service" {
