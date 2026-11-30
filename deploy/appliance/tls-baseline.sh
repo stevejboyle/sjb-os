@@ -22,9 +22,9 @@
 #                     third of the way in (as the online install does: fwctl
 #                     upgrade apply in its own unit); the installed version's
 #                     installer runs it. INSTALL=restart restarts ngfwd
-#                     instead. EXPECT_TLS=1: the bundle changes tlsd, so the
-#                     install must report activating it, and a new tlsd must
-#                     run the installed binary
+#                     instead. EXPECT_TLS=1: the bundle changes tlsd, so a
+#                     new tlsd must run the installed binary afterwards;
+#                     EXPECT_TLS=no: it doesn't, so tlsd must keep running
 #   ROLLBACK=1        after the install, roll back (checking tlsd is
 #                     activated again) and run the decrypt workload again
 #                     for ROLLBACK_SECS (120)

@@ -83,7 +83,9 @@ run_mode() {
 	if [[ $m == decrypt && -n ${INSTALL:-} ]]; then
 		[[ $INSTALL == restart ]] || r 'cat > /root/b.upgrade' <"$INSTALL"
 		run_load "$m" "$SECS" $((SECS / 3)) || return 1
-		check "$m" "$m" install ${EXPECT_TLS:+tls}
+		local tls=
+		case ${EXPECT_TLS:-} in no) tls=notls ;; ?*) tls=tls ;; esac
+		check "$m" "$m" install $tls
 	else
 		run_load "$m" "$SECS" || return 1
 		check "$m" "$m"
@@ -102,7 +104,7 @@ run_rollback() {
 	local pid exe
 	pid=$(awk '$1 == "pid" {print $2}' "$OUT/tlsd-after-rollback.txt")
 	exe=$(awk '$1 == "exe" {$1=""; print substr($0, 2)}' "$OUT/tlsd-after-rollback.txt")
-	if [[ -n ${EXPECT_TLS:-} ]]; then
+	if [[ -n ${EXPECT_TLS:-} && $EXPECT_TLS != no ]]; then
 		grep -q "^TLS decryption: tlsd" "$OUT/rollback.log" || bad "rollback: no TLS activation reported: $(tail -3 "$OUT/rollback.log")"
 		[[ $pid != "$before" && $pid != 0 ]] || bad "rollback: tlsd is still process $before"
 	fi

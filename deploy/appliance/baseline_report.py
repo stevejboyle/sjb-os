@@ -4,7 +4,7 @@
 The three-mode baseline and every soak chunk go through the same checks.
 
   baseline_report.py summary MODE OUT      write OUT/summary-MODE.json and print it
-  baseline_report.py check MODE OUT [WANT] [install [tls]]
+  baseline_report.py check MODE OUT [WANT] [install [tls|notls]]
                                            the verdict: exit 0 (ok) or 1 (problems,
                                            printed); WANT is the mode whose path
                                            is expected (direct, observe, decrypt;
@@ -146,7 +146,7 @@ def summarise(m, out):
     return res
 
 
-def verdict(s, want_mode, install=False, tls=False):
+def verdict(s, want_mode, install=False, tls=""):
     """The problems with one summary (empty: it passed)."""
     want = WANT[want_mode]
     probs = []
@@ -172,8 +172,10 @@ def verdict(s, want_mode, install=False, tls=False):
         # The new tlsd must be a new process (the installer reports it from
         # 0.9.18-r03; an older installer leaves it to the new ngfwd).
         before, after = i.get("tlsd_before", {}).get("pid"), i.get("tlsd_after", {}).get("pid")
-        if tls and (not after or after in ("0", before)):
+        if tls == "tls" and (not after or after in ("0", before)):
             probs.append(f"the install didn't activate a new tlsd (process {before} before, {after} after; installer: {i['tls_activation']})")
+        if tls == "notls" and (before != after or i["tls_activation"] != "not reported"):
+            probs.append(f"the install restarted tlsd though it didn't change it (process {before} before, {after} after; installer: {i['tls_activation']})")
     else:
         other = {k: v for k, v in s["failures"].items() if not k.startswith("ips ")}
         if other:
@@ -209,7 +211,8 @@ def main(argv):
             m, out = argv[2], argv[3]
             want = argv[4] if len(argv) > 4 and argv[4] in WANT else m
             install = "install" in argv[4:]
-            probs = verdict(load(f"{out}/summary-{m}.json", "summary"), want, install, "tls" in argv[4:])
+            tls = "tls" if "tls" in argv[4:] else "notls" if "notls" in argv[4:] else ""
+            probs = verdict(load(f"{out}/summary-{m}.json", "summary"), want, install, tls)
             if probs:
                 print("FAIL", m, "; ".join(probs))
                 return 1

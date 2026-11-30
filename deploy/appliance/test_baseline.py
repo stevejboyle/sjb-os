@@ -211,7 +211,7 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(report.main(["r", "summary", "decrypt", d]), 2)
             self.assertEqual(report.main(["r", "check", "decrypt", d]), 2)  # no summary
 
-    def install(self, log, exe, tls=True, pid=42):
+    def install(self, log, exe, tls="tls", pid=42):
         with tempfile.TemporaryDirectory() as d:
             # The install from 2 to 4 s; requests before and long after.
             recs = run(small=60) + [rec("small", "decrypted/tlsd", t0=40 + i * 0.1) for i in range(60)]
@@ -233,7 +233,11 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd"), [])
         p = self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd", pid=41)
         self.assertTrue(any("didn't activate" in x for x in p), p)
-        self.assertEqual(self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd", tls=False), [])
+        self.assertEqual(self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd", tls=""), [])
+        # An install that doesn't change tlsd must leave it running.
+        self.assertEqual(self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd", tls="notls", pid=41), [])
+        p = self.install(ok, "/usr/local/sbin/tlsd", tls="notls")
+        self.assertTrue(any("didn't change it" in x for x in p), p)
 
     def test_check_and_line(self):
         with tempfile.TemporaryDirectory() as d:
