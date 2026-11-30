@@ -379,7 +379,10 @@ records `+local-changes` in its source manifest.
   healthy, restarts the TLS components an install, rollback or undo changed
   by content (upgrade.TLSChange from internal/upgrade/tls.go's tlsFiles; the
   loop first) through upgrade.TLSActivator (cmd/fwctl/tlsactivate.go), only
-  while tlsd runs, and checks a new process runs the installed binary and
+  when the config decrypts (ngfwd's GET /v1/decryption in_use; recovery,
+  before ngfwd answers: sjb-tlsd is-enabled), never inferred from tlsd's
+  state (0.9.18-r04: a failed tlsd is a fault, not "off"), and checks a new
+  process runs the installed binary and
   answers with a Started after the operation; failure fails the operation
   (the undo activates the old ones). Recovery queues the restart
   (--no-block: tlsd is ordered after ngfwd). The new ngfwd also restarts a
@@ -389,6 +392,10 @@ records `+local-changes` in its source manifest.
   every loop leg (p.live) at SIGTERM: a normal close leaves orphaned
   closing sockets holding clients' addresses in sjbd-c. Keep the tlsFiles
   list in step with tlsd's and the loop's files.
+- IPS evidence in the baseline (0.9.18-r04, baseline_report.ips_counts): only
+  a timeout, reset, abort or broken pipe after the request counts as
+  blocked; any HTTP response (an error status, malformed, cut short) is
+  "http" and fails the verdict, like pre-request failures ("other").
 - Suricata never drops on its own (0.9.18-r02): nfq mode accept, fail-open,
   and stream.drop-invalid: no (internal/ips/config_test.go pins them). The
   inline stream engine's default drops reused-port SYNs, which broke tlsd's

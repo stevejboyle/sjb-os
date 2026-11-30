@@ -2023,8 +2023,13 @@ TLS decryption: tlsd restarted on the installed version (process 4211); connecti
   by the rules, until it answers again (fail-open), usually within a few
   seconds. A seamless handover isn't supported.
 - **An upgrade that doesn't change tlsd or the loop leaves them running.**
-  With decryption off nothing is started; tlsd starts on the new version
-  when decryption is turned on.
+  With decryption off in the config nothing is started; tlsd starts on the
+  new version when decryption is turned on.
+- **Whether decryption should run comes from the config**, not from tlsd's
+  state (from 0.9.18-r04): with decryption on, a tlsd that has failed or
+  stopped is restarted on the installed version and must come up like any
+  other, or the upgrade fails as below. (0.9.18-r03 took a failed tlsd for
+  decryption off and reported success.)
 - **If the new tlsd doesn't come up** within 30 seconds, the upgrade fails:
   the previous files are put back, the previous tlsd is activated again, and
   the history says why (with tlsd's last log lines). If the previous one
