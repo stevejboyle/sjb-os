@@ -59,10 +59,13 @@ run_load() {
 	((rc == 0)) || { bad "$m: no summary: $out"; return 1; }
 }
 
-# tlsd_state: the running tlsd's binary (/proc/PID/exe: "(deleted)" when it
-# runs a file an install replaced), its process and when it started.
+# tlsd_state: the running tlsd's process, when it started, and whether its
+# binary has the installed one's content ("binary installed"; an install
+# rewrites the file even when unchanged, so /proc/PID/exe can say
+# "(deleted)" for a current tlsd).
 tlsd_state() {
-	r 'p=$(systemctl show -p MainPID --value sjb-tlsd); echo "exe $(readlink /proc/$p/exe 2>/dev/null)"; echo "pid $p"; echo "started $(ps -o lstart= -p $p 2>/dev/null)"'
+	r 'p=$(systemctl show -p MainPID --value sjb-tlsd); echo "exe $(readlink /proc/$p/exe 2>/dev/null)"; echo "pid $p"; echo "started $(ps -o lstart= -p $p 2>/dev/null)"
+		cmp -s /proc/$p/exe /usr/local/sbin/tlsd 2>/dev/null && echo "binary installed" || echo "binary other"'
 }
 
 # check NAME WANT [install [tls]]: the shared verdict on NAME's summary.
@@ -103,12 +106,12 @@ run_rollback() {
 	tlsd_state >"$OUT/tlsd-after-rollback.txt"
 	local pid exe
 	pid=$(awk '$1 == "pid" {print $2}' "$OUT/tlsd-after-rollback.txt")
-	exe=$(awk '$1 == "exe" {$1=""; print substr($0, 2)}' "$OUT/tlsd-after-rollback.txt")
+	exe=$(awk '$1 == "binary" {print $2}' "$OUT/tlsd-after-rollback.txt")
 	if [[ -n ${EXPECT_TLS:-} && $EXPECT_TLS != no ]]; then
 		grep -q "^TLS decryption: tlsd" "$OUT/rollback.log" || bad "rollback: no TLS activation reported: $(tail -3 "$OUT/rollback.log")"
 		[[ $pid != "$before" && $pid != 0 ]] || bad "rollback: tlsd is still process $before"
 	fi
-	[[ $exe == /usr/local/sbin/tlsd ]] || bad "rollback: tlsd runs '$exe', not the restored /usr/local/sbin/tlsd"
+	[[ $exe == installed ]] || bad "rollback: tlsd doesn't run the restored /usr/local/sbin/tlsd ($(tr '\n' ' ' <"$OUT/tlsd-after-rollback.txt"))"
 	note "rollback: $(grep -m1 '^TLS decryption' "$OUT/rollback.log" || echo 'no TLS activation'); now $(r cat /etc/ngfw-version)"
 	# A rollback stops the IPS and tlsd (sjb-migrate undo) and the restored
 	# ngfwd starts them again: wait for both, and say how long it took.

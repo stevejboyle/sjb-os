@@ -166,9 +166,9 @@ def verdict(s, want_mode, install=False, tls=""):
             probs.append(f"after the install: paths {i['paths_after']}, want only {want}")
         if i["failed_after"]:
             probs.append(f"{i['failed_after']} failed request(s) from 30 s after the install")
-        exe = i.get("tlsd_after", {}).get("exe")
-        if exe is not None and exe != "/usr/local/sbin/tlsd":
-            probs.append(f"after the install tlsd runs {exe!r}, not the installed /usr/local/sbin/tlsd")
+        after_st = i.get("tlsd_after", {})
+        if after_st.get("binary", "installed") != "installed":
+            probs.append(f"after the install tlsd doesn't run the installed binary (it runs {after_st.get('exe')!r})")
         # The new tlsd must be a new process (the installer reports it from
         # 0.9.18-r03; an older installer leaves it to the new ngfwd).
         before, after = i.get("tlsd_before", {}).get("pid"), i.get("tlsd_after", {}).get("pid")
