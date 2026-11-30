@@ -40,6 +40,7 @@ run_load() {
 		fi
 		for _ in $(seq 60); do [[ $(r 'systemctl is-active ngfwd' 2>/dev/null) == active ]] && break; sleep 2; done
 		r "cat /root/install.out; journalctl -u sjb-upgrade-baseline --no-pager -o cat | tail -20" >"$OUT/install.log" 2>&1
+		r 'echo "version $(cat /etc/ngfw-version)"; fwctl upgrade status 2>&1 | head -20' >"$OUT/after-install.txt" 2>&1
 		tlsd_state >"$OUT/tlsd-after.txt"
 	fi
 	while r 'pgrep -f "[b]aseline-traffic.py load" >/dev/null'; do sleep 5; done
