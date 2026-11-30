@@ -385,8 +385,10 @@ records `+local-changes` in its source manifest.
   (--no-block: tlsd is ordered after ngfwd). The new ngfwd also restarts a
   tlsd whose /proc/PID/exe content differs from the installed binary, once
   per start (restartStaleLocked), which covers older installers; the
-  installer waits briefly for that instead of restarting twice. Keep the
-  tlsFiles list in step with tlsd's and the loop's files.
+  installer waits briefly for that instead of restarting twice. tlsd resets
+  every loop leg (p.live) at SIGTERM: a normal close leaves orphaned
+  closing sockets holding clients' addresses in sjbd-c. Keep the tlsFiles
+  list in step with tlsd's and the loop's files.
 - Suricata never drops on its own (0.9.18-r02): nfq mode accept, fail-open,
   and stream.drop-invalid: no (internal/ips/config_test.go pins them). The
   inline stream engine's default drops reused-port SYNs, which broke tlsd's

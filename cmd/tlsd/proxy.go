@@ -455,6 +455,19 @@ func (c *replayConn) CloseWrite() error {
 
 type closeWriter interface{ CloseWrite() error }
 
+// resetLoops resets every loop leg tlsd holds (at stop), and says how many
+// pairs.
+func (p *proxy) resetLoops() int {
+	n := 0
+	p.live.Range(func(k, v any) bool {
+		v.(*heldLoop).kill()
+		p.live.Delete(k)
+		n++
+		return true
+	})
+	return n
+}
+
 // heldLoop is an open pair of loop legs, so a new connection for the same
 // client address and port can reset a stale one.
 type heldLoop struct{ lc, ls net.Conn }

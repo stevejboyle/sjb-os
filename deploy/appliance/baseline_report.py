@@ -123,17 +123,20 @@ def summarise(m, out):
         mem = [l for l in log.splitlines() if "install memory" in l]
         tls = [l for l in log.splitlines() if l.startswith("TLS decryption")]
         after = [r for r in recs if r["kind"] != "ips" and r["t0"] > t1 + 30]
-        tlsd = {}
-        if os.path.exists(f"{out}/tlsd-after.txt"):
-            with open(f"{out}/tlsd-after.txt") as f:
-                for l in f:
-                    k, _, v = l.strip().partition(" ")
-                    tlsd[k] = v
+        def state(name):
+            st = {}
+            if os.path.exists(f"{out}/{name}"):
+                with open(f"{out}/{name}") as f:
+                    for l in f:
+                        k, _, v = l.strip().partition(" ")
+                        st[k] = v
+            return st
+        tlsd, tlsd0 = state("tlsd-after.txt"), state("tlsd-before.txt")
         res["install"] = {
             "seconds": round(t1 - t0, 1), "failed_requests": len(bad), "failure_kinds": sorted({r["outcome"] for r in bad}),
             "longest_gap_s": round(max(gaps), 2) if gaps else None,
             "memory": mem[-1] if mem else "not reported", "tls_activation": tls[-1] if tls else "not reported",
-            "tlsd_after": tlsd,
+            "tlsd_before": tlsd0, "tlsd_after": tlsd,
             "paths_after": sorted({r["outcome"] for r in after if not failed(r)}),
             # From 30 s after the install: everything must work again.
             "failed_after": sum(1 for r in after if failed(r)),
@@ -166,8 +169,11 @@ def verdict(s, want_mode, install=False, tls=False):
         exe = i.get("tlsd_after", {}).get("exe")
         if exe is not None and exe != "/usr/local/sbin/tlsd":
             probs.append(f"after the install tlsd runs {exe!r}, not the installed /usr/local/sbin/tlsd")
-        if tls and not i["tls_activation"].startswith("TLS decryption: tlsd"):
-            probs.append(f"the install didn't activate the new tlsd: {i['tls_activation']}")
+        # The new tlsd must be a new process (the installer reports it from
+        # 0.9.18-r03; an older installer leaves it to the new ngfwd).
+        before, after = i.get("tlsd_before", {}).get("pid"), i.get("tlsd_after", {}).get("pid")
+        if tls and (not after or after in ("0", before)):
+            probs.append(f"the install didn't activate a new tlsd (process {before} before, {after} after; installer: {i['tls_activation']})")
     else:
         other = {k: v for k, v in s["failures"].items() if not k.startswith("ips ")}
         if other:

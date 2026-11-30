@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -116,5 +118,38 @@ func TestNewConnectionResetsStaleLoop(t *testing.T) {
 	ls2.Close()
 	if _, ok := p.live.Load(client.String() + ">" + server.String()); ok {
 		t.Fatal("entry left after the loop closed")
+	}
+}
+
+// At stop every loop leg is reset, so no closing socket keeps a client's
+// address and port taken for the next tlsd.
+func TestStopResetsLoops(t *testing.T) {
+	p := &proxy{}
+	p.dialLoop = func(ctx context.Context, client, server netip.AddrPort, dscp int) (net.Conn, error) {
+		a, b := net.Pipe()
+		ch, _ := p.pending.Load(client.String() + ">" + server.String())
+		ch.(chan net.Conn) <- b
+		return a, nil
+	}
+	server := netip.MustParseAddrPort("10.88.0.2:443")
+	var legs []net.Conn
+	for _, port := range []uint16{40001, 40002} {
+		lc, ls, err := p.openLoop(context.Background(), netip.AddrPortFrom(netip.MustParseAddr("10.87.0.2"), port), server, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legs = append(legs, lc, ls)
+	}
+	if n := p.resetLoops(); n != 2 {
+		t.Fatalf("reset %d pairs, want 2", n)
+	}
+	for _, c := range legs {
+		c.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("a leg is still open after the stop: %v", err)
+		}
+	}
+	if n := p.resetLoops(); n != 0 {
+		t.Fatalf("pairs left: %d", n)
 	}
 }

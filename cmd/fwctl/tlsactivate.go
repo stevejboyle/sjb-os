@@ -90,7 +90,7 @@ func (h tlsHost) activate(c upgrade.TLSChange) (string, error) {
 	if !c.Loop && !c.Since.IsZero() {
 		for deadline := h.now().Add(h.settle); ; {
 			if pid, ok := h.fresh(c.Since); ok {
-				return fmt.Sprintf("TLS decryption: tlsd restarted on the new version (process %d, by ngfwd as it started); connections it was carrying were cut", pid), nil
+				return fmt.Sprintf("TLS decryption: tlsd restarted on the installed version (process %d, by ngfwd as it started); connections it was carrying were cut", pid), nil
 			}
 			if !h.now().Before(deadline) {
 				break
@@ -129,7 +129,7 @@ func (h tlsHost) activate(c upgrade.TLSChange) (string, error) {
 				if c.Loop {
 					what = "tlsd and its loop"
 				}
-				return fmt.Sprintf("TLS decryption: %s restarted on the new version (process %d); connections it was carrying were cut", what, pid), nil
+				return fmt.Sprintf("TLS decryption: %s restarted on the installed version (process %d); connections it was carrying were cut", what, pid), nil
 			}
 		}
 		if !h.now().Before(deadline) {

@@ -141,9 +141,15 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-stop
-		log.Info("stopping; connections in progress end")
 		ln.Close()
 		loop.Close()
+		// Reset the loop legs rather than leave them to the kernel's normal
+		// close: their closing sockets would stay in the loop namespace
+		// with the clients' addresses and ports, owned by no process, and a
+		// restarted tlsd couldn't open a leg for those clients' next
+		// connections.
+		n := p.resetLoops()
+		log.Info("stopping; connections in progress are cut", "loops_reset", n)
 		os.Exit(0)
 	}()
 

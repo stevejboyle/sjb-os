@@ -2015,7 +2015,7 @@ the loop first when it changed, then tlsd. It then checks that a new tlsd
 process runs the installed binary and answers, and says so:
 
 ```
-TLS decryption: tlsd restarted on the new version (process 4211); connections it was carrying were cut
+TLS decryption: tlsd restarted on the installed version (process 4211); connections it was carrying were cut
 ```
 
 - **Connections through tlsd are cut** when it restarts, as when tlsd stops
@@ -2031,6 +2031,15 @@ TLS decryption: tlsd restarted on the new version (process 4211); connections it
   doesn't come back either, `show version` says RECOVERY REQUIRED.
 - **Recovery** (an install or rollback cut short) that puts TLS files back
   restarts tlsd once ngfwd is up, without waiting for it.
+- **tlsd resets its loop connections when it stops** (from 0.9.18-r03), so
+  the restarted tlsd finds the clients' addresses free. When 0.9.18-r02's
+  tlsd is the one stopped (installing 0.9.18-r03 over it), its closing
+  connections hold a few clients' addresses for up to about a minute, and
+  those clients' next connections from the same port are reset.
+- **A rollback stops the IPS and tlsd** before the older files go back, and
+  the restored version starts them again. Until Suricata has loaded its
+  signatures (`show ips` says INSPECTING), traffic its rules cover passes
+  uninspected.
 
 Also, whenever ngfwd starts with decryption on, it checks the running
 tlsd's binary against the installed one and restarts a tlsd an upgrade

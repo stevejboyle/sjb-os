@@ -211,7 +211,7 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(report.main(["r", "summary", "decrypt", d]), 2)
             self.assertEqual(report.main(["r", "check", "decrypt", d]), 2)  # no summary
 
-    def install(self, log, exe, tls=True):
+    def install(self, log, exe, tls=True, pid=42):
         with tempfile.TemporaryDirectory() as d:
             # The install from 2 to 4 s; requests before and long after.
             recs = run(small=60) + [rec("small", "decrypted/tlsd", t0=40 + i * 0.1) for i in range(60)]
@@ -219,7 +219,8 @@ class ReportTest(unittest.TestCase):
             put(f"{d}/load-decrypt.json", recs)
             put(f"{d}/install-times.txt", "2 4", raw=True)
             put(f"{d}/install.log", log, raw=True)
-            put(f"{d}/tlsd-after.txt", f"exe {exe}\npid 42\nstarted now\n", raw=True)
+            put(f"{d}/tlsd-before.txt", "exe /usr/local/sbin/tlsd (deleted)\npid 41\n", raw=True)
+            put(f"{d}/tlsd-after.txt", f"exe {exe}\npid {pid}\nstarted now\n", raw=True)
             return report.verdict(report.summarise("decrypt", d), "decrypt", install=True, tls=tls)
 
     def test_install_activates_tlsd(self):
@@ -227,7 +228,10 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(self.install(ok, "/usr/local/sbin/tlsd"), [])
         p = self.install(ok, "/usr/local/sbin/tlsd (deleted)")
         self.assertTrue(any("not the installed" in x for x in p), p)
-        p = self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd")
+        # An older installer reports nothing; a new process on the installed
+        # binary (the new ngfwd restarted it) is the evidence.
+        self.assertEqual(self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd"), [])
+        p = self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd", pid=41)
         self.assertTrue(any("didn't activate" in x for x in p), p)
         self.assertEqual(self.install("SJB-OS 0.3.1 is running.\n", "/usr/local/sbin/tlsd", tls=False), [])
 

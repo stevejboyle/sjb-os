@@ -27,6 +27,7 @@ run_load() {
 	r "nohup ip netns exec blc python3 /root/baseline-traffic.py load 10.88.0.2 /run/sjb-baseline/clients.pem $s $CONC $BULK_MB /root/load.json > /root/load.log 2>&1 &"
 	if [[ -n $at ]]; then
 		sleep "$at"
+		tlsd_state >"$OUT/tlsd-before.txt"
 		if [[ $INSTALL == restart ]]; then
 			note "$m: restarting ngfwd under load"
 			r "$DIAG" >"$OUT/diag-before.txt" 2>&1
@@ -107,6 +108,18 @@ run_rollback() {
 	fi
 	[[ $exe == /usr/local/sbin/tlsd ]] || bad "rollback: tlsd runs '$exe', not the restored /usr/local/sbin/tlsd"
 	note "rollback: $(grep -m1 '^TLS decryption' "$OUT/rollback.log" || echo 'no TLS activation'); now $(r cat /etc/ngfw-version)"
+	# A rollback stops the IPS and tlsd (sjb-migrate undo) and the restored
+	# ngfwd starts them again: wait for both, and say how long it took.
+	local t0=$SECONDS ips= dec=
+	for _ in $(seq 120); do
+		[[ -z $ips && $(fw $'show ips\nexit\n') == *INSPECTING* ]] && ips=$((SECONDS - t0))
+		[[ -z $dec && $(fw $'show decryption\nexit\n') == *DECRYPTING* ]] && dec=$((SECONDS - t0))
+		[[ -n $ips && -n $dec ]] && break
+		sleep 5
+	done
+	[[ -n $ips ]] || bad "rollback: the IPS isn't inspecting 10 minutes after the rollback"
+	[[ -n $dec ]] || bad "rollback: decryption isn't back 10 minutes after the rollback"
+	note "rollback: decrypting again ${dec:-?} s and the IPS inspecting ${ips:-?} s after the rollback finished"
 	run_load after-rollback "${ROLLBACK_SECS:-120}" || return 1
 	check after-rollback decrypt
 }
