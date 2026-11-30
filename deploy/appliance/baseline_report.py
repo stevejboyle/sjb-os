@@ -16,9 +16,12 @@ Missing or unreadable results are an error (exit 2), never a pass.
 
 Records come from baseline-traffic.py load: outcome is the path the request
 took ("decrypted/tlsd", "real-cert/direct", ...) or "error:PHASE:WHAT", PHASE
-being tcp, tls, request or response. An IPS probe the firewall blocked fails
-after its request was sent (request or response phase); one that failed
-before (tcp, tls) is an unrelated failure, not evidence of blocking.
+being tcp, tls, request or response. The IPS blocks by dropping the
+connection's packets, so a blocked probe sent its request and then timed out
+or was reset (BLOCKING). An HTTP response of any kind, unsuccessful, malformed
+or cut short, means the request went through: never evidence of blocking
+("http"). A probe that failed before its request (tcp, tls: certificates
+too) is an unrelated failure ("other").
 """
 import json
 import os
@@ -41,13 +44,23 @@ def phase(r):
     return parts[1] if len(parts) > 2 else "?"
 
 
+# Transport failures after the request that an IPS drop produces.
+BLOCKING = {"TimeoutError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError"}
+
+
+def what(r):
+    return r["outcome"].split(":", 2)[2] if len(r["outcome"].split(":")) > 2 else "?"
+
+
 def ips_counts(recs):
-    c = {"answered": 0, "blocked": 0, "other": 0}
+    c = {"answered": 0, "blocked": 0, "http": 0, "other": 0}
     for r in recs:
         if not failed(r):
             c["answered"] += 1
-        elif phase(r) in ("request", "response"):
+        elif phase(r) in ("request", "response") and what(r) in BLOCKING:
             c["blocked"] += 1
+        elif phase(r) in ("request", "response"):
+            c["http"] += 1  # a response (any status), malformed or cut short, or another error
         else:
             c["other"] += 1
     return c
@@ -182,8 +195,10 @@ def verdict(s, want_mode, install=False, tls=""):
             probs.append(f"failures {other}")
         if set(s["paths"]) != {want}:
             probs.append(f"paths {s['paths']}, want only {want}")
-    if ips["other"]:
+    if ips.get("other"):
         probs.append(f"{ips['other']} IPS probe(s) failed before their request was sent (not evidence of blocking): {s['ips_test_answers']}")
+    if ips.get("http"):
+        probs.append(f"{ips['http']} IPS probe(s) got an HTTP error or an unusable response (not evidence of blocking): {s['ips_test_answers']}")
     if want_mode == "decrypt":
         if ips["answered"] or not ips["blocked"]:
             probs.append(f"IPS test signature over decrypted HTTPS not blocked: {ips}")

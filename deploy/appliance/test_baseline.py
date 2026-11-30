@@ -196,6 +196,47 @@ class ReportTest(unittest.TestCase):
         self.assertTrue(any("before their request" in x for x in p) and any("not blocked" in x for x in p), p)
         self.assertEqual(report.ips_counts([rec("ips", "error:tcp:ConnectionRefusedError")])["blocked"], 0)
 
+    def test_ips_evidence(self):
+        # Only a timeout or reset after the request is evidence of blocking;
+        # an HTTP response of any kind, or a malformed one, never is.
+        cases = {
+            "error:response:TimeoutError": "blocked",
+            "error:response:ConnectionResetError": "blocked",
+            "error:request:BrokenPipeError": "blocked",
+            "error:response:status-503": "http",
+            "error:response:status-403": "http",
+            "error:response:malformed": "http",
+            "error:response:no-length": "http",
+            "error:response:incomplete": "http",
+            "error:tls:SSLCertVerificationError": "other",
+            "error:tcp:ConnectionRefusedError": "other",
+            "decrypted/tlsd": "answered",
+        }
+        for outcome, want in cases.items():
+            with self.subTest(outcome=outcome):
+                c = report.ips_counts([rec("ips", outcome)])
+                self.assertEqual(c[want], 1, c)
+                self.assertEqual(sum(c.values()), 1, c)
+
+    def test_http_errors_never_pass_as_blocking(self):
+        for o in ("error:response:status-503", "error:response:malformed", "error:response:incomplete"):
+            with self.subTest(outcome=o):
+                p = self.verdict(run(ips=[o] * 5))
+                self.assertTrue(any("not blocked" in x for x in p) and any("HTTP error" in x for x in p), p)
+        # Mixed in with real blocks they still fail the verdict.
+        p = self.verdict(run(ips=["error:response:TimeoutError"] * 4 + ["error:response:status-503"]))
+        self.assertTrue(any("HTTP error" in x for x in p), p)
+        # Timeouts and resets after the request pass.
+        self.assertEqual(self.verdict(run(ips=["error:response:TimeoutError", "error:response:ConnectionResetError"] * 3)), [])
+
+    def test_fetched_503_is_not_blocking(self):
+        # End to end: the server answers 503; the probe's record is an HTTP
+        # error, not a block.
+        r = fetch(TLS(response(b"busy", status="503 Service Unavailable")))
+        self.assertEqual(report.ips_counts([dict(r, kind="ips")])["http"], 1)
+        r = fetch(TLS(fail=TimeoutError()))
+        self.assertEqual(report.ips_counts([dict(r, kind="ips")])["blocked"], 1)
+
     def test_ips_blocked_without_decryption(self):
         p = self.verdict(run("observe", small_outcome="real-cert/tlsd", ips=["error:response:TimeoutError"] * 3), "observe")
         self.assertTrue(any("without decryption" in x for x in p), p)
