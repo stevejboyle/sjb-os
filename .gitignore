@@ -1,4 +1,9 @@
 /bin/
+# binaries built at the repo root by mistake (go build without -o bin/)
+/fwctl
+/ngfwd
+/tlsd
+/sjbpkg
 /build/
 /dist/
 *.test
