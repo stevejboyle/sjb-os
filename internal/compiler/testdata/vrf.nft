@@ -14,7 +14,8 @@ table inet ngfw {
 		ct state established ct direction reply accept comment "rechecked on the client's next packet"
 		ct state invalid drop
 		iifname "inside" oifname "outside" ip saddr 10.10.1.0/24 counter ct label set 1 accept comment "rule:inside-out"
-		meta sdifname { "inside.20", "inside.30" } oifname "outside" counter log prefix "ngfw labs-out allow " ct mark set ct mark and 0x0000f7ff or 0x00020800 ct label set 1 accept comment "rule:labs-out"
+		meta sdifname { "inside.20", "inside.30" } oifname "outside" ct state new log prefix "ngfw labs-out allow "
+		meta sdifname { "inside.20", "inside.30" } oifname "outside" counter ct mark set ct mark and 0x0000f7ff or 0x00020800 ct label set 1 accept comment "rule:labs-out"
 		counter comment "default-deny"
 	}
 

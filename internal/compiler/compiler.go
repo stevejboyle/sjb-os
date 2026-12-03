@@ -706,9 +706,16 @@ func (c *compiler) rule(r config.Rule) ([]string, error) {
 							lines = append(lines, c.appModeLines(r, parts, v, appMatches)...)
 							continue
 						}
+						logStmt := fmt.Sprintf("log prefix \"ngfw %s %s \"", r.Name, r.Action)
+						if r.Log && r.Action == "allow" {
+							// Once per connection: a connection rechecked after a
+							// commit (or one opened before the checked label was in
+							// use, which can't carry it) meets this rule again.
+							lines = append(lines, strings.Join(append(slices.Clone(parts), "ct state new", logStmt), " "))
+						}
 						parts = append(parts, "counter")
-						if r.Log {
-							parts = append(parts, fmt.Sprintf("log prefix \"ngfw %s %s \"", r.Name, r.Action))
+						if r.Log && r.Action != "allow" {
+							parts = append(parts, logStmt)
 						}
 						if tag := c.ruleTag(r); tag != 0 {
 							// Tag the connection with the rule (its position
