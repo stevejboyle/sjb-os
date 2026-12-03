@@ -330,7 +330,7 @@ func (m *Model) delete(words []string) error {
 	}
 	if len(rest) == 0 {
 		if k.Singleton {
-			return fmt.Errorf("system can't be deleted; delete one of its settings")
+			return fmt.Errorf("%s can't be deleted; delete one of its settings", k.Name)
 		}
 		l := m.list(k.Key)
 		m.root[k.Key] = append(l[:i:i], l[i+1:]...)

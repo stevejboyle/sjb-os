@@ -207,7 +207,10 @@ if [[ -n $NEWBUNDLE ]]; then
 	nrepack=$(root_run "ls /var/lib/sjb-os/releases/$BASE/packages/*.deb 2>/dev/null | wc -l")
 	SAVED_PKGS=1
 	if [[ $(pkstatus) == *'"state": "ok"'* ]]; then
-		[[ $saved == *'"version": "'"$NEWV"'"'* && ${nrepack:-0} -ge 1 ]] &&
+		# Only versions that replaced an installed one are repacked; a
+		# package the upgrade adds (lldpd in 0.9.20) is just removed again.
+		nreplaced=$(grep -c '"from": "[^a]' <<<"$saved")
+		[[ $saved == *'"version": "'"$NEWV"'"'* && ${nrepack:-0} -ge $nreplaced ]] &&
 			pass "the versions the upgrade replaced are saved for a rollback ($nrepack repacked)" || fail "saved packages: ${saved:0:300} ($nrepack debs)"
 	else
 		# The base image already had every bundled version: nothing replaced.
@@ -274,7 +277,7 @@ exit
 		pass "rollback to $BASE: ngfwd starts on the config that was running at the upgrade (revision $now)" ||
 		fail "rollback to base $BASE: ngfwd $act, revisions $before -> $now: $out"
 	post=$(root_run 'systemctl is-active lldpd; ls /etc/lldpd.d/sjb-os.conf 2>&1; ip link show lag1 2>&1; for m in nic3 nic4; do ip -o link show $m; done')
-	[[ $pre == "nic3 nic4 active" && $post != active* && $post == *"sjb-os.conf: No such file"* && $post == *"lag1\" does not exist"* &&
+	[[ $pre == "nic3 nic4 active" && $post != active* && $post == *"sjb-os.conf"*"No such file"* && $post == *"lag1\" does not exist"* &&
 		$post != *master* && $(grep -cE 'nic[34]: <([^>]*,)?UP[,>]' <<<"$post") == 0 && $(grep -c '^[0-9]*: nic[34]:' <<<"$post") == 2 ]] &&
 		pass "rollback to $BASE: lldpd stopped and its file removed, bond lag1 removed, nic3 and nic4 down and free" ||
 		fail "bond/LLDP undo: before [$pre] after [$post]"
@@ -1656,8 +1659,8 @@ root_run 'set -e
 	ip netns add lldpn
 	ip link add ll0 type veth peer name llp; ip link set llp netns lldpn
 	ip link set ll0 up; ip -n lldpn link set lo up; ip -n lldpn link set llp up
-	printf "configure system hostname lldp-peer\nconfigure lldp portidsubtype ifname\n" >/root/bt-peer.conf
-	nohup ip netns exec lldpn unshare -m sh -c "mount -t tmpfs tmpfs /run && mkdir -p /run/lldpd && exec lldpd -d -k -u /root/bt-peer.socket -p /root/bt-peer.pid -O /root/bt-peer.conf -S \"bt peer switch\" -I llp" </dev/null >/root/bt-peer.log 2>&1 &' >/dev/null 2>&1
+	printf "configure system hostname lldp-peer\nconfigure lldp portidsubtype ifname\n" >/tmp/bt-peer.conf
+	nohup ip netns exec lldpn unshare -m sh -c "mount -t tmpfs tmpfs /run && mkdir -p /run/lldpd && exec lldpd -d -k -u /tmp/bt-peer.socket -p /tmp/bt-peer.pid -O /tmp/bt-peer.conf -S \"bt peer switch\" -I llp" </dev/null >/tmp/bt-peer.log 2>&1 &' >/dev/null 2>&1
 script=$'configure\nset bond lag1 members [ nic3 nic4 ] primary nic3\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset zone lldpz\nset interface ll0 zone lldpz\nset lldp enabled on interfaces [ ll0 lag1 ]\ncommit -m "boot test: bond and lldp"\nexit\nexit\n'
 out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 for _ in $(seq 20); do [[ $(root_run 'cat /sys/class/net/lag1/bonding/active_slave 2>/dev/null') == nic3 ]] && break; sleep 1; done
@@ -1695,14 +1698,14 @@ sl=$(cli_run show lldp)
 	pass "LLDP on: lldpd runs with ngfwd's file, on ll0 and lag1's members (nic3, nic4)" || fail "show lldp: $sl / $(root_run 'cat /etc/lldpd.d/sjb-os.conf; systemctl status lldpd --no-pager | tail -5' 2>&1)"
 nb=
 for _ in $(seq 20); do
-	root_run 'lldpcli update; ip netns exec lldpn lldpcli -u /root/bt-peer.socket update' >/dev/null 2>&1
+	root_run 'lldpcli update; ip netns exec lldpn lldpcli -u /tmp/bt-peer.socket update' >/dev/null 2>&1
 	nb=$(cli_run show lldp neighbors)
 	grep -E '^ll0 ' <<<"$nb" | grep -q lldp-peer && break
 	sleep 3
 done
 grep -E '^ll0 ' <<<"$nb" | grep -q lldp-peer && grep -q llp <<<"$nb" &&
-	pass "show lldp neighbors: lldp-peer on ll0 (its port llp)" || fail "show lldp neighbors: $nb / $(root_run 'lldpcli show neighbors; cat /root/bt-peer.log' 2>&1 | tail -20)"
-pn=$(root_run 'ip netns exec lldpn lldpcli -u /root/bt-peer.socket show neighbors' 2>&1)
+	pass "show lldp neighbors: lldp-peer on ll0 (its port llp)" || fail "show lldp neighbors: $nb / $(root_run 'lldpcli show neighbors; cat /tmp/bt-peer.log' 2>&1 | tail -20)"
+pn=$(root_run 'ip netns exec lldpn lldpcli -u /tmp/bt-peer.socket show neighbors' 2>&1)
 [[ $pn == *"SysName:"*"$(root_run hostname)"* && $pn == *"SysDescr:"*"SJB-OS $(root_run cat /etc/ngfw-version)"* && $pn == *"PortID:"*ll0* ]] &&
 	pass "the neighbour hears the firewall: its hostname, SJB-OS $(root_run cat /etc/ngfw-version), port ll0" || fail "peer's neighbours: ${pn:0:600}"
 if [[ -n ${SNMP_A2:-} ]] && command -v snmpwalk >/dev/null; then
@@ -1761,12 +1764,12 @@ fi
 
 # Bond and LLDP off: lldpd stops and its file goes; the members are released
 # and kept down.
-root_run 'ip netns pids lldpn 2>/dev/null | xargs -r kill; ip netns del lldpn; ip link del ll0; rm -f /root/bt-peer.*' >/dev/null 2>&1
-script=$'configure\nset lldp enabled off\ndelete interface ll0\ndelete interface lag1\ndelete bond lag1\ndelete zone lldpz\ndelete zone bondz\ncommit -m "boot test: bond and lldp off"\nexit\nexit\n'
+root_run 'ip netns pids lldpn 2>/dev/null | xargs -r kill; ip netns del lldpn; ip link del ll0; rm -f /tmp/bt-peer.*' >/dev/null 2>&1
+script=$'configure\ndelete lldp interfaces\nset lldp enabled off\ndelete interface ll0\ndelete interface lag1\ndelete bond lag1\ndelete zone lldpz\ndelete zone bondz\ncommit -m "boot test: bond and lldp off"\nexit\nexit\n'
 out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 for _ in $(seq 20); do [[ $(root_run 'ip link show lag1 2>&1') == *"does not exist"* && $(root_run systemctl is-active lldpd) != active ]] && break; sleep 1; done
 post=$(root_run 'systemctl is-active lldpd; ls /etc/lldpd.d/sjb-os.conf 2>&1; ip link show lag1 2>&1; for m in nic3 nic4; do ip -o link show $m; done')
-[[ $out == *"committed revision"* && $post != active* && $post == *"sjb-os.conf: No such file"* && $post == *"does not exist"* && $post != *master* &&
+[[ $out == *"committed revision"* && $post != active* && $post == *"sjb-os.conf"*"No such file"* && $post == *"does not exist"* && $post != *master* &&
 	$(grep -cE 'nic[34]: <([^>]*,)?UP[,>]' <<<"$post") == 0 && $(cli_run show lldp) == *"LLDP:"*off* ]] &&
 	pass "bond and LLDP removed: lldpd stopped, its file gone, lag1 gone, nic3 and nic4 down and free" || fail "bond/LLDP off: ${out: -300} / $post"
 
