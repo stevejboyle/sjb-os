@@ -1,4 +1,4 @@
-.PHONY: build test validate lab-up lab-down lab-status lab-smoke lab-gate1 lab-gate-sessions lab-gate-decrypt lab-gate-nat lab-gate-trunk lab-gate-logfwd lab-gate-users lab-gate-geo harness-test clean
+.PHONY: build test validate lab-up lab-down lab-status lab-smoke lab-gate1 lab-gate-sessions lab-gate-decrypt lab-gate-nat lab-gate-trunk lab-gate-bond lab-gate-logfwd lab-gate-users lab-gate-geo harness-test clean
 
 build:
 	go build -o bin/ ./cmd/...
@@ -48,6 +48,11 @@ lab-gate-nat:
 # Trunk gate: an interface with no zone carries VLANs and drops untagged traffic.
 lab-gate-trunk:
 	./lab/gate-trunk.sh
+
+# Bond and LLDP gate: extra NICs, an active-backup bond with failover, LLDP
+# both ways with a peer lldpd, rx-only, off (needs lldpd installed).
+lab-gate-bond:
+	./lab/gate-bond.sh
 
 # Log forwarding gate: UDP, TCP and TLS syslog servers, JSON and CEF, the
 # journal position across restarts, and a CLI backup round trip (needs
