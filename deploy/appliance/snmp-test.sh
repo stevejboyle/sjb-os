@@ -2,7 +2,8 @@
 # snmp-test.sh: a focused check of SJB-OS-MIB on an image, in QEMU (test
 # tooling; not shipped). Lighter than boot-test.sh's SNMP part: it boots
 # the image, turns SNMP v3 on, and checks the MIB's subtree, names and the
-# agent's config. Needs qemu-system-x86_64, ssh and net-snmp's tools
+# agent's config (a trap receiver is set, so the trap monitors are in it;
+# nothing listens for the traps). Needs qemu-system-x86_64, ssh and net-snmp's tools
 # (nix shell nixpkgs#qemu nixpkgs#net-snmp).
 #
 #   deploy/appliance/snmp-test.sh build/appliance/sjb-os-<v>.raw
@@ -39,7 +40,7 @@ echo "SJB-OS $V"
 A=$(LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 16) P=$(LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 16)
 out=$(r 'fwctl shell' <<<$'request snmp credential add st-nms v3 auth sha256 priv aes\n'"$A"$'\n'"$A"$'\n'"$P"$'\n'"$P"$'\nexit\n' 2>&1)
 [[ $out == *"credential st-nms added"* ]] || bad "credential: ${out: -200}"
-out=$(r 'fwctl shell' <<<$'configure\nset snmp enabled on\nset snmp v3-users st-nms\nset snmp managers 10.0.2.2\ncommit -m "snmp-test"\nexit\nexit\n' 2>&1)
+out=$(r 'fwctl shell' <<<$'configure\nset snmp enabled on\nset snmp v3-users st-nms\nset snmp managers 10.0.2.2\nset snmp-trap-receiver st-trapd address 10.0.2.2 port 16299 credential st-nms\ncommit -m "snmp-test"\nexit\nexit\n' 2>&1)
 for _ in $(seq 30); do [[ $(r 'systemctl is-active snmpd') == active ]] && break; sleep 1; done
 [[ $out == *"committed revision"* && $(r 'systemctl is-active snmpd') == active ]] && ok "SNMP on (v3 authPriv), snmpd running" || bad "snmp on: ${out: -300}"
 
