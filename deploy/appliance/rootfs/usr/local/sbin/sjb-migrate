@@ -24,6 +24,10 @@ SNMP_VERSION=0.9.13-r01
 # First version with the swap file (/var/swap, unit var-swap.swap).
 SWAP_VERSION=0.9.17-r03
 SWAP=/var/swap
+# From this version on, an ngfwd that starts with Suricata already running
+# rebuilds its rules file and has Suricata reload it live (as on every
+# upgrade), so a rollback to it can leave the IPS running.
+IPS_KEEP_VERSION=0.9.12-r02
 FAILLOCK="deny=5 unlock_time=900"
 log() { echo "sjb-migrate: $*"; }
 
@@ -262,8 +266,11 @@ SH
 # install on nothing older).
 undo() {
 	local target=${1:-0.0.0}
-	# Every version brings its own IPS unit back up; stop ours.
-	if systemctl -q is-enabled sjb-ips 2>/dev/null || systemctl -q is-active sjb-ips 2>/dev/null; then
+	# The IPS keeps running into a version that takes it over live
+	# (IPS_KEEP_VERSION): stopping it meant traffic its rules cover went
+	# uninspected for the minutes Suricata takes to load the signatures
+	# again. Older versions bring their own IPS unit back up; stop ours.
+	if version_lt "$target" "$IPS_KEEP_VERSION" && { systemctl -q is-enabled sjb-ips 2>/dev/null || systemctl -q is-active sjb-ips 2>/dev/null; }; then
 		systemctl disable --now --quiet sjb-ips || true
 		log "IPS (sjb-ips) stopped"
 	fi
