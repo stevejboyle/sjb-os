@@ -729,3 +729,35 @@ func TestUpdateRefusesHTTPRedirect(t *testing.T) {
 		t.Errorf("bundle redirect to http: %v", err)
 	}
 }
+
+// The web UI's upload (incoming/staged.upgrade) goes once the appliance
+// runs its version or a newer one; one waiting for Install, or one that
+// doesn't verify (still being written), stays.
+func TestTidyRemovesInstalledUpload(t *testing.T) {
+	fx := setupUpdates(t, "") // running 0.9.16-r01
+	path := filepath.Join(fx.root, upgrade.StateDir, "incoming", "staged.upgrade")
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	tidy := func() bool {
+		u := fx.d.updates.Load()
+		u.mu.Lock()
+		u.tidyLocked()
+		u.mu.Unlock()
+		_, err := os.Stat(path)
+		return err == nil
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+		keep bool
+	}{
+		{"newer, waiting for Install", testBundle(t, fx.key, "0.9.17-r01"), true},
+		{"installed", testBundle(t, fx.key, "0.9.16-r01"), false},
+		{"older", testBundle(t, fx.key, "0.9.15-r01"), false},
+		{"not a bundle (still uploading)", []byte("partial"), true},
+	} {
+		os.WriteFile(path, tc.data, 0o600)
+		if got := tidy(); got != tc.keep {
+			t.Errorf("%s: kept %v, want %v", tc.name, got, tc.keep)
+		}
+	}
+}

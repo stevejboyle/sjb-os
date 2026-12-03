@@ -140,13 +140,41 @@ func (u *updatesState) tidyLocked() {
 	ents, _ := os.ReadDir(u.incoming())
 	for _, e := range ents {
 		n := e.Name()
-		if n == "staged.upgrade" || keep[n] { // staged.upgrade: the web UI's upload
+		if n == "staged.upgrade" { // the web UI's upload
+			if !keep[n] && u.uploadDoneLocked(filepath.Join(u.incoming(), n)) {
+				os.Remove(filepath.Join(u.incoming(), n))
+			}
+			continue
+		}
+		if keep[n] {
 			continue
 		}
 		if strings.HasSuffix(n, ".upgrade") || strings.HasSuffix(n, ".part") {
 			os.Remove(filepath.Join(u.incoming(), n))
 		}
 	}
+}
+
+// uploadDoneLocked reports whether the web UI's upload at path has served
+// its purpose: it verifies, and the appliance runs its version or a newer
+// one (the install happened, or something later replaced it). An upload
+// that doesn't verify (still being written, say) or is newer than the
+// installed version (waiting for the admin's Install) stays.
+func (u *updatesState) uploadDoneLocked(path string) bool {
+	in := u.src.Installer
+	if in == nil {
+		return false
+	}
+	keys, err := in.Keys()
+	if err != nil {
+		return false
+	}
+	b, err := upgrade.Open(path, keys)
+	if err != nil {
+		return false
+	}
+	cur, err := in.CurrentVersion()
+	return err == nil && !newer(b.Manifest.Version, cur)
 }
 
 // SetUpdates turns on online updates. A staged release the appliance
