@@ -31,6 +31,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/frr"
 	"github.com/stevejboyle/sjb-os/internal/geoip"
 	"github.com/stevejboyle/sjb-os/internal/ips"
+	"github.com/stevejboyle/sjb-os/internal/lldp"
 	"github.com/stevejboyle/sjb-os/internal/logfwd"
 	"github.com/stevejboyle/sjb-os/internal/logs"
 	"github.com/stevejboyle/sjb-os/internal/metrics"
@@ -75,6 +76,7 @@ func main() {
 	flag.StringVar(&keaPath, "kea", "/usr/sbin/kea-dhcp4", "path to kea-dhcp4, the DHCP server (empty: don't manage DHCP, for development)")
 	flag.StringVar(&snmpdPath, "snmpd", "/usr/sbin/snmpd", "path to snmpd, the SNMP agent (empty: don't manage SNMP, for development)")
 	flag.StringVar(&snmpCreds, "snmp-credentials", snmp.CredentialsPath, "SNMP credentials file (v3 users, v2c communities)")
+	flag.StringVar(&lldpdPath, "lldpd", "/usr/sbin/lldpd", "path to lldpd, for LLDP (empty: don't manage LLDP, for development)")
 	flag.StringVar(&nicLinkDir, "nic-link-dir", "", "name extra NICs nic3, nic4, ... at start, keeping each name with a .link file in this directory (the appliance passes /etc/systemd/network; empty: leave NIC names alone)")
 	flag.StringVar(&ipPath, "ip", "ip", "path to the ip binary for static routes (empty: don't manage routes, for development)")
 	flag.StringVar(&timesyncdDir, "timesyncd-dir", "", "apply system.ntp_servers as a systemd-timesyncd drop-in in this directory, and require a synchronized clock for online update checks (the appliance passes /etc/systemd/timesyncd.conf.d; empty: leave time alone)")
@@ -185,6 +187,10 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 			defer closeEVE()
 		}
 		go d.RunIPSUpdates(context.Background())
+	}
+	if lldpdPath != "" {
+		d.SetLLDP(lldp.Exec{Binary: lldpdPath})
+		go d.RunLLDPPoll(context.Background())
 	}
 	if tlsdPath != "" {
 		d.SetDecrypt(decrypt.Exec{Binary: tlsdPath, Socket: tlsdSocket}, decryptCA, decryptPolicy)
@@ -445,6 +451,9 @@ var keaPath string
 
 // snmpdPath is snmpd (set by -snmpd); snmpCreds its credentials file.
 var snmpdPath, snmpCreds string
+
+// lldpdPath is lldpd (set by -lldpd).
+var lldpdPath string
 
 // ipsDir holds the IPS signatures; empty: no IPS (development).
 var ipsDir string

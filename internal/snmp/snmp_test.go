@@ -62,6 +62,11 @@ func TestCompile(t *testing.T) {
 				{Name: "old-nms", Address: "192.168.1.63", Port: 1162, Credential: "lab-ro"},
 			}
 		},
+		"lldp-agentx.conf": func(c *config.Config) {
+			c.Zones = []config.Zone{{Name: "trust"}}
+			c.Interfaces = []config.Interface{{Name: "inside", Zone: "trust"}}
+			c.LLDP = config.LLDP{Enabled: "on"}
+		},
 	}
 	for name, mod := range cases {
 		c := base()

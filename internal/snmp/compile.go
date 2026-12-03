@@ -13,6 +13,9 @@ const PassHelper = "/usr/local/sbin/sjb-snmp-pass"
 // Compile turns the config and credentials into snmpd.conf. It returns ""
 // when SNMP is off. Every credential the config names must exist with the
 // right kind (CheckRefs).
+// AgentXSocket is where snmpd listens for AgentX subagents (lldpd's default).
+const AgentXSocket = "/var/agentx/master"
+
 func Compile(cfg *config.Config, cs *Credentials) (string, error) {
 	if cfg == nil || !cfg.SNMP.On() {
 		return "", nil
@@ -68,6 +71,16 @@ func Compile(cfg *config.Config, cs *Credentials) (string, error) {
 	w("# SJB-OS-MIB (%s), served from ngfwd's monitoring snapshot.", Base)
 	w("pass_persist %s %s", Base, PassHelper)
 	w("")
+	if cfg.LLDP.On() {
+		// lldpd (-x) serves the standard LLDP-MIB as an AgentX subagent.
+		// The socket is local, root-only: lldpd connects from its
+		// privileged process.
+		w("# LLDP-MIB (1.0.8802.1.1.2), served by lldpd over AgentX.")
+		w("master agentx")
+		w("agentXSocket %s", AgentXSocket)
+		w("agentXPerms 0600 0700")
+		w("")
+	}
 	if len(cfg.SNMPTrapReceivers) > 0 {
 		w("# Trap receivers.")
 		for _, r := range cfg.SNMPTrapReceivers {

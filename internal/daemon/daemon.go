@@ -134,6 +134,7 @@ type Daemon struct {
 	version     string                   // SJB-OS version
 	metrics     metricsState             // monitoring (metrics.go)
 	snmp        snmpState                // the SNMP agent (snmp.go)
+	lldp        lldpState                // LLDP through lldpd (lldp.go)
 }
 
 type pending struct {
@@ -535,6 +536,7 @@ func (d *Daemon) ReconcileRoutes() {
 	d.syncIPSLocked()
 	d.syncDecryptLocked(false)
 	d.syncSNMPLocked(false)
+	d.syncLLDPLocked(false) // problems show in show lldp, not every 10 s in the log
 	if after := installedCount(d.routeStates); after != before {
 		d.log.Info("static routes", "installed", after, "configured", len(d.wantRoutes), "problems", warn)
 	}
@@ -614,7 +616,7 @@ func (d *Daemon) Start() error {
 	}
 	// Log forwarding after the recheck (it used to be a flush, which cut a
 	// connection to a log server made before it).
-	for _, w := range append(append(warns, d.syncLogFwdLocked()...), d.syncSNMPLocked(false)...) {
+	for _, w := range append(append(append(warns, d.syncLogFwdLocked()...), d.syncSNMPLocked(false)...), d.syncLLDPLocked(false)...) {
 		d.log.Warn(w)
 	}
 	d.log.Info("ruleset applied at start", "revision", n, "warnings", len(res.Warnings))
@@ -927,6 +929,7 @@ func (d *Daemon) commitLocked(data []byte, author, message string, confirm time.
 	routeWarnings = append(routeWarnings, d.syncDecryptLocked(true)...)
 	routeWarnings = append(routeWarnings, d.syncLogFwdLocked()...)
 	routeWarnings = append(routeWarnings, d.syncSNMPLocked(true)...)
+	routeWarnings = append(routeWarnings, d.syncLLDPLocked(true)...)
 
 	out := &CommitResult{Revision: rev, Warnings: append(append(res.Warnings, warnings...), routeWarnings...)}
 	if confirm > 0 {
@@ -1114,6 +1117,7 @@ func (d *Daemon) rollbackToNothingLocked() error {
 	d.syncDecryptLocked(true)
 	d.syncLogFwdLocked()
 	d.syncSNMPLocked(true)
+	d.syncLLDPLocked(true)
 	return nil
 }
 
