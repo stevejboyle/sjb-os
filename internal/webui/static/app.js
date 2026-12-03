@@ -16,7 +16,7 @@ const isSuper = () => !!(state.me && state.me.superuser);
 // Config sections by area (as internal/accounts maps them).
 const areaOfKey = {
   zones: "policy", addresses: "policy", address_groups: "policy", services: "policy", rules: "policy", application_groups: "policy", nat: "policy",
-  interfaces: "network", routes: "network", vrfs: "network", routing: "network", bgp_neighbors: "network", ospf_interfaces: "network", prefix_lists: "network",
+  interfaces: "network", bonds: "network", lldp: "network", routes: "network", vrfs: "network", routing: "network", bgp_neighbors: "network", ospf_interfaces: "network", prefix_lists: "network",
   dhcp_servers: "dhcp", dhcp_reservations: "dhcp", ips_profiles: "ips", ips_exceptions: "ips", decryption_rules: "decryption", decryption_profiles: "decryption", decryption_exclusions: "decryption",
   log_servers: "logging", snmp: "logging", snmp_trap_receivers: "logging",
 };
@@ -194,8 +194,9 @@ async function refresh() {
 function normalise(c) {
   c = c || {};
   c.system = c.system || { hostname: "", mgmt_interface: "" };
-  for (const k of ["zones", "interfaces", "addresses", "address_groups", "services", "rules", "nat", "routes", "vrfs", "routing", "bgp_neighbors", "ospf_interfaces", "prefix_lists", "dhcp_servers", "dhcp_reservations", "application_groups", "ips_profiles", "ips_exceptions", "decryption_rules", "decryption_profiles", "decryption_exclusions", "log_servers", "snmp_trap_receivers"]) c[k] = c[k] || [];
+  for (const k of ["zones", "interfaces", "bonds", "addresses", "address_groups", "services", "rules", "nat", "routes", "vrfs", "routing", "bgp_neighbors", "ospf_interfaces", "prefix_lists", "dhcp_servers", "dhcp_reservations", "application_groups", "ips_profiles", "ips_exceptions", "decryption_rules", "decryption_profiles", "decryption_exclusions", "log_servers", "snmp_trap_receivers"]) c[k] = c[k] || [];
   c.system.ips_disabled_signatures = c.system.ips_disabled_signatures || [];
+  c.lldp = c.lldp || {};
   return c;
 }
 
@@ -788,20 +789,90 @@ function nicState(nics, i) {
     : [h("span", { class: "action-deny" }, "address not applied"), s.error ? h("div", { class: "muted small" }, s.error) : null];
 }
 
+const isBond = (name) => state.cand.bonds.some((b) => b.name === name);
+
+// bondState: the live mode and active member, with each member's link.
+function bondState(live, name) {
+  const b = (live || []).find((x) => x.name === name);
+  if (!b) return h("span", { class: "muted" }, "not committed");
+  if (b.error) return [h("span", { class: "action-deny" }, "problem"), h("div", { class: "muted small" }, b.error)];
+  return [b.active ? h("span", { class: "action-allow" }, `active: ${b.active}`) : h("span", { class: "action-deny" }, "no member up"),
+    h("div", { class: "muted small" }, b.members.map((m) => `${m.name} ${m.active ? "active" : m.link === "not in the bond" ? "" : "backup"} ${m.link}${m.link_failures ? `, ${m.link_failures} link failure${m.link_failures > 1 ? "s" : ""}` : ""}`.replace(/\s+/g, " ")).join("; "))];
+}
+
+const bondSpec = (live) => ({
+  key: "bonds", title: "Bonds", singular: "bond",
+  note: "A bond joins extra NICs (nic3, nic4, ...) into one interface: one member carries the traffic and another takes over if its link fails (active-backup). Add the bond under Interfaces with a zone and address, or VLANs on it. On ESXi, use members on separate port groups or physical uplinks; a single vSwitch already fails over by itself.",
+  blank: () => ({ name: "", mode: "active-backup", members: [], primary: "" }),
+  columns: [
+    ["Name", (b) => h("strong", {}, b.name)],
+    ["Mode", (b) => b.mode || "active-backup"],
+    ["Members", (b) => chips(b.members, "none")],
+    ["Primary", (b) => b.primary || h("span", { class: "muted" }, "none")],
+    ["State", (b) => bondState(live, b.name)],
+  ],
+  form: (b) => {
+    const f = {
+      name: textField("Name", b.name, { required: true, placeholder: "lag1", hint: "Up to 15 characters; not a NIC's name" }),
+      mode: selectField("Mode", b.mode || "active-backup", [{ value: "active-backup", label: "active-backup (one member at a time)" }]),
+      members: listField("Members", b.members, "nic3, nic4"),
+      primary: textField("Primary", b.primary, { placeholder: "nic3", hint: "Optional: the member that carries traffic whenever its link is up" }),
+    };
+    return form(Object.values(f), () => ({ name: f.name.get(), mode: f.mode.get(), members: f.members.get(), primary: f.primary.get() }));
+  },
+});
+
+// lldpPanel: LLDP settings (candidate) and the neighbours heard (live).
+function lldpPanel(st) {
+  const l = state.cand.lldp || {};
+  const ro = !can("network", "change");
+  const names = state.cand.interfaces.filter((i) => !isVLAN(i.name)).map((i) => i.name);
+  const f = {
+    enabled: selectField("LLDP", l.enabled === "on" ? "on" : "", [{ value: "", label: "Off" }, { value: "on", label: "On" }]),
+    mode: selectField("Mode", l.mode || "rx-and-tx", [{ value: "rx-and-tx", label: "Send and receive" }, { value: "rx-only", label: "Receive only" }, { value: "tx-only", label: "Send only" }]),
+    interfaces: multiField("Interfaces", l.interfaces, [...new Set([...names, ...(l.interfaces || [])])], { noAny: true, hint: "None: inside, outside and every bond's members (not mgmt). A bond means its members." }),
+  };
+  const save = h("button", { class: "primary", disabled: ro, onclick: async () => {
+    const cfg = clone(state.cand);
+    cfg.lldp = { enabled: f.enabled.get(), mode: f.mode.get() === "rx-and-tx" ? "" : f.mode.get(), interfaces: f.interfaces.get() };
+    try { await saveCandidate(cfg, "LLDP settings saved to the candidate."); } catch (e) { toast(e.message); }
+  } }, "Save");
+  const phases = { off: "off", running: "running", "waiting-install": "on, but lldpd isn't installed yet", failed: "not running" };
+  const s = st || { state: "off" };
+  const ns = s.neighbors || [];
+  return h("section", { class: "panel" },
+    h("div", { class: "page-head" }, h("h2", {}, "LLDP"), h("span", { class: "spacer" }),
+      h("span", { class: s.state === "running" ? "action-allow" : s.state === "off" ? "muted" : "action-deny" }, phases[s.state] || s.state)),
+    h("p", { class: "muted small" }, "LLDP (IEEE 802.1AB) announces the firewall to the switches it connects to and lists what they announce. On ESXi, the port group or distributed switch must pass LLDP to the VM. Neighbours are also in LLDP-MIB over SNMP while the SNMP agent is on."),
+    s.error ? h("p", { class: "action-deny small" }, s.error) : null,
+    h("div", { class: "row" }, f.enabled.node, f.mode.node, f.interfaces.node, save),
+    s.state === "running" ? [
+      h("h3", {}, "Neighbours"),
+      s.neighbors_error ? h("p", { class: "action-deny small" }, s.neighbors_error)
+        : ns.length ? h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Interface", "Neighbour", "Port", "Management address", "Chassis ID", "Description"].map((t) => h("th", {}, t)))),
+          h("tbody", {}, ns.map((n) => h("tr", {}, h("td", {}, n.interface), h("td", {}, h("strong", {}, n.system_name || "-")),
+            h("td", {}, n.port_id, n.port_description && n.port_description !== n.port_id ? h("div", { class: "muted small" }, n.port_description) : null),
+            h("td", { class: "mono" }, (n.management_addresses || []).join(" ") || "-"), h("td", { class: "mono" }, n.chassis_id),
+            h("td", { class: "muted small" }, n.system_description || ""))))))
+          : h("p", { class: "empty" }, `No neighbours heard yet on ${(s.interfaces || []).join(", ")}.`),
+    ] : null);
+}
+
 const ifaceSpec = (devs, nics) => ({
   key: "interfaces", title: "Interfaces", singular: "interface",
-  note: "The NICs are mgmt, inside and outside; mgmt has no zone and is never filtered. Add a VLAN as parent.id, e.g. inside.20 (the port group must trunk VLANs: VLAN 4095). A NIC with no zone that carries VLANs is a trunk: no address, untagged traffic dropped.",
+  note: "The NICs are mgmt, inside and outside; mgmt has no zone and is never filtered. NICs added to the VM are named nic3, nic4, ... at the next restart and are bond members only (Bonds below); add the bond here like a NIC. Add a VLAN as parent.id, e.g. inside.20 or lag1.30 (the port group must trunk VLANs: VLAN 4095). A NIC or bond with no zone that carries VLANs is a trunk: no address, untagged traffic dropped.",
   blank: () => ({ name: "", zone: "", address: "", vrf: "" }),
   columns: [
     ["Name", (i) => h("strong", {}, i.name)],
     ["Zone", (i) => i.zone || h("span", { class: "muted" }, i.name === state.cand.system.mgmt_interface ? "none" : "trunk (VLANs only)")],
     ["VRF", (i) => (i.name === state.cand.system.mgmt_interface ? "mgmt" : i.vrf || h("span", { class: "muted" }, "default"))],
     ["Address", (i) => h("span", { class: "mono" }, i.address || "")],
-    ["State", (i) => (isVLAN(i.name) ? devState(devs, i.name) : nicState(nics, i))],
+    ["State", (i) => (isVLAN(i.name) || isBond(i.name) ? devState(devs, i.name) : nicState(nics, i))],
   ],
   form: (i) => {
     const f = {
-      name: textField("Name", i.name, { required: true, placeholder: "inside or inside.20" }),
+      name: textField("Name", i.name, { required: true, placeholder: "inside, inside.20 or a bond (lag1)" }),
       zone: selectField("Zone", i.zone || "", [{ value: "", label: "(none: mgmt, or a trunk carrying VLANs)" }, ...zoneNames()],
         { hint: "No zone on inside or outside makes it a trunk: VLAN subinterfaces only, no address, untagged traffic dropped" }),
       vrf: selectField("VRF", i.vrf || "", [{ value: "", label: "default" }, ...vrfNames()], { hint: "VLAN subinterfaces only" }),
@@ -1333,8 +1404,9 @@ const routeSpec = (live) => ({
 });
 
 async function pageNetwork() {
-  const [live, devs, nics, arp] = await Promise.all([api("GET", "routes").catch(() => []), api("GET", "netdev").catch(() => []),
-    api("GET", "nics").catch(() => []), api("GET", "arp").then((v) => ({ ok: v }), (e) => ({ err: e.message }))]);
+  const [live, devs, nics, arp, bonds, lldp] = await Promise.all([api("GET", "routes").catch(() => []), api("GET", "netdev").catch(() => []),
+    api("GET", "nics").catch(() => []), api("GET", "arp").then((v) => ({ ok: v }), (e) => ({ err: e.message })),
+    api("GET", "bonds").catch(() => []), api("GET", "lldp").catch(() => null)]);
   const sys = state.cand.system;
   const host = textField("Hostname", sys.hostname);
   const mgmt = textField("Management interface", sys.mgmt_interface, { hint: "Never filtered by policy" });
@@ -1348,7 +1420,8 @@ async function pageNetwork() {
   return h("div", {},
     h("div", { class: "page-head" }, h("h1", {}, "Interfaces")),
     h("section", { class: "panel" }, h("h2", {}, "System"), h("div", { class: "row" }, host.node, mgmt.node, save)),
-    listSection(zoneSpec()), listSection(vrfSpec(devs)), listSection(ifaceSpec(devs, nics)), listSection(routeSpec(live || [])),
+    listSection(zoneSpec()), listSection(vrfSpec(devs)), listSection(ifaceSpec(devs, nics)), listSection(bondSpec(bonds || [])),
+    lldpPanel(lldp), listSection(routeSpec(live || [])),
     liveNetwork(nics || [], arp));
 }
 

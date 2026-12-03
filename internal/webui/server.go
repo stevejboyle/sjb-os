@@ -389,6 +389,12 @@ func New(d *daemon.Daemon, o Options) http.Handler {
 		}
 		reply(w, st, nil)
 	}))
+	mux.HandleFunc("GET /ui/api/bonds", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
+		reply(w, s.d.Bonds(), nil)
+	}))
+	mux.HandleFunc("GET /ui/api/lldp", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
+		reply(w, s.d.LLDP(), nil)
+	}))
 	mux.HandleFunc("GET /ui/api/nics", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
 		st := s.d.NICs()
 		if st == nil {
