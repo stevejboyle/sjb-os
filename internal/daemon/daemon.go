@@ -567,14 +567,14 @@ func (d *Daemon) Start() error {
 	warns = append(warns, d.syncFRRLocked()...)
 	warns = append(warns, d.syncIPSLocked()...)
 	warns = append(warns, d.syncDecryptLocked(true)...)
-	// Flows set up while ngfwd was down (possibly with no ruleset) must be
-	// re-evaluated against the restored policy.
-	if err := d.ct.FlushAll(); err != nil {
-		d.log.Warn("could not flush conntrack; existing flows keep old verdicts", "err", err)
+	// Flows set up while ngfwd was down (possibly with no ruleset) are
+	// rechecked against the restored policy on their next packet; nothing
+	// is deleted, so NAT and the firewall's own connections carry on.
+	if err := d.ct.RecheckAll(); err != nil {
+		d.log.Warn("could not mark connections for a recheck; existing flows keep old verdicts", "err", err)
 	}
-	// Log forwarding after the flush: a connection to a log server made
-	// before it would lose its conntrack entry, and the input chain drops
-	// the server's packets of a connection it doesn't know.
+	// Log forwarding after the recheck (it used to be a flush, which cut a
+	// connection to a log server made before it).
 	for _, w := range append(append(warns, d.syncLogFwdLocked()...), d.syncSNMPLocked(false)...) {
 		d.log.Warn(w)
 	}
@@ -954,22 +954,23 @@ func policyOf(cfg *config.Config) string {
 	return res.Ruleset
 }
 
-// flushIfPolicyChangedLocked clears conntrack when the policy changed, so
-// no existing connection keeps the old policy's verdict or the ct mark it
-// wrote: the rule position the IPS and appidd's log go by, and the
-// classified, final and denied bits. Every flow is re-evaluated against the
-// new policy on its next packet (the kernel picks mid-stream TCP up again).
-// Management traffic is unaffected: mgmt is never filtered. Flows the new
-// policy denies stop; NATed flows may need to reconnect.
+// flushIfPolicyChangedLocked has every connection rechecked when the policy
+// changed (0.9.19-r02: by clearing the checked label, not by flushing
+// conntrack), so none keeps the old policy's verdict: on the client's next
+// packet the rules judge it again and rewrite the rule position in its ct
+// mark (the IPS and appidd's log go by it). Flows the new policy still
+// allows carry on with their NAT; flows it denies stop. A connection the IPS
+// or App Identification already denied stays denied. Management traffic is
+// unaffected: mgmt is never filtered.
 func (d *Daemon) flushIfPolicyChangedLocked(cfg *config.Config) []string {
 	pol := policyOf(cfg)
 	if pol == d.policy {
 		return nil
 	}
 	d.policy = pol
-	if err := d.ct.FlushAll(); err != nil {
-		d.log.Warn("could not flush conntrack after a policy change", "err", err)
-		return []string{fmt.Sprintf("existing connections could not be reset (%v): they keep the old policy's verdict until they close", err)}
+	if err := d.ct.RecheckAll(); err != nil {
+		d.log.Warn("could not mark connections for a recheck after a policy change", "err", err)
+		return []string{fmt.Sprintf("existing connections could not be marked for a recheck (%v): they keep the old policy's verdict until they close", err)}
 	}
 	return nil
 }
@@ -1125,9 +1126,9 @@ func (d *Daemon) RegisterTags(ip netip.Addr, tagList []string, ttl time.Duration
 	if err := d.nft.Apply(b.String()); err != nil {
 		return fmt.Errorf("registered but not applied: %w", err)
 	}
-	// Re-evaluate the host's existing sessions under its new tags.
-	if err := d.ct.FlushIP(ip); err != nil {
-		d.log.Warn("could not flush conntrack; existing sessions keep old verdicts", "ip", ip, "err", err)
+	// Recheck the host's existing sessions under its new tags.
+	if err := d.ct.RecheckIP(ip); err != nil {
+		d.log.Warn("could not mark the host's connections for a recheck; existing sessions keep old verdicts", "ip", ip, "err", err)
 	}
 	return nil
 }

@@ -103,8 +103,11 @@ The design below is the target. Phase 1 simplified it on purpose:
   not SQLite.
 - The management API is HTTP/JSON on a root-only Unix socket, not gRPC.
 - nftables is driven through `nft -f` transactions, not netlink.
-- Tag registration flushes the host's conntrack entries, and `ngfwd` start
-  flushes all of them, so existing sessions are re-evaluated.
+- A policy commit, tag registration (for the host) and `ngfwd` start mark
+  connections for a recheck: they clear the "checked" conntrack label the
+  forward chain requires of established traffic (0.9.19-r02; before, they
+  flushed conntrack), so each connection meets the rules again on the
+  client's next packet and keeps its NAT if still allowed.
 - With no committed config, `ngfwd` applies a forward default-deny.
 - The ruleset also has a fixed input chain (zoned interfaces may only ping
   the firewall) and, when configured, NAT chains: `prerouting_nat`

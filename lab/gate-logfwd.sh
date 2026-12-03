@@ -7,8 +7,8 @@
 #     or CEF; TLS checks the server's certificate against the configured CA
 #   - a server in the (missing) management VRF shows an error, not a hang
 #   - records written while ngfwd is down arrive after it restarts (the
-#     TLS connection too: ngfwd connects after its start-up conntrack flush)
-#   - forwarding survives a policy commit's conntrack flush
+#     TLS connection too: ngfwd connects after its start-up recheck)
+#   - forwarding survives a policy commit's recheck
 #   - a test message reaches a server; removing the servers stops forwarding
 #   - a config backup made with the CLI restores to the same config
 # The lab has no journal: lab/fake-journalctl.py replays $LOGFWD_FEED.
@@ -168,12 +168,12 @@ fw shell <<<"request log-forwarding test system-tls" >/dev/null 2>&1
 check "request log-forwarding test reaches the TLS server" bash -c "
 	$(declare -f lines wait_for); SINK=$SINK; wait_for tls 'border check passed' 1"
 
-# A commit that changes the policy flushes conntrack: the TLS connection
-# keeps delivering (conntrack picks it up again from the firewall's side).
+# A commit that changes the policy has connections rechecked: the TLS
+# connection keeps delivering.
 sed 's/  - name: web-out/  - name: web-out2/' "$WORK/fwd.yaml" >"$WORK/fwd2.yaml"
 commit "$WORK/fwd2.yaml" "policy change"
 record '"_SYSTEMD_UNIT":"ngfwd.service","MESSAGE":"time=x level=INFO msg=\"after the policy change\""'
-check "policy change (conntrack flushed): the TLS server still gets system lines" bash -c "
+check "policy change (connections rechecked): the TLS server still gets system lines" bash -c "
 	$(declare -f lines wait_for); SINK=$SINK; wait_for tls 'after the policy change' 1"
 
 # A wrong CA: the TLS server is refused.

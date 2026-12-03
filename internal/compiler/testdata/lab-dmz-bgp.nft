@@ -31,7 +31,7 @@ table inet ngfw {
 	chain forward {
 		type filter hook forward priority filter; policy drop;
 		ct mark and 0x4000 == 0x4000 drop comment "app-identification: denied once identified"
-		ct state established ct mark and 0x2000 == 0x2000 accept
+		ct state established ct mark and 0x2000 == 0x2000 ct label 1 accept
 		ct state established ct direction reply accept
 		ct state related ct mark set ct mark or 0x2000 accept
 		ct state invalid drop
@@ -44,49 +44,49 @@ table inet ngfw {
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp ct mark and 0x7ff { 24, 35, 36, 37, 42, 55, 79, 88, 89, 115, 116, 117, 131, 148, 159, 161, 163, 172, 196, 206, 209, 215, 252, 259, 277, 290, 299, 300, 303, 304, 339, 344, 348, 384, 426, 427, 428, 429, 444, 445, 451, 454, 476, 477, 487, 488 } counter log prefix "ngfw block-risky-apps reset " ct mark set ct mark or 0x4000 reject with tcp reset comment "rule:block-risky-apps"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" ct mark and 0x7ff { 24, 35, 36, 37, 42, 55, 79, 88, 89, 115, 116, 117, 131, 148, 159, 161, 163, 172, 196, 206, 209, 215, 252, 259, 277, 290, 299, 300, 303, 304, 339, 344, 348, 384, 426, 427, 428, 429, 444, 445, 451, 454, 476, 477, 487, 488 } counter log prefix "ngfw block-risky-apps reset " ct mark set ct mark or 0x4000 reject with icmpx type admin-prohibited comment "rule:block-risky-apps"
 		iifname "inside.150" oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto udp th dport 53 ct mark and 0x8000 == 0 log prefix "ngfw dns-to-approved-resolvers allow " ct mark set ct mark or 0x8000
-		iifname "inside.150" oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto udp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 jump allowed comment "rule:dns-to-approved-resolvers"
+		iifname "inside.150" oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto udp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 jump allowed comment "rule:dns-to-approved-resolvers"
 		iifname "inside.150" oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto tcp th dport 53 ct mark and 0x8000 == 0 log prefix "ngfw dns-to-approved-resolvers allow " ct mark set ct mark or 0x8000
-		iifname "inside.150" oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto tcp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 jump allowed comment "rule:dns-to-approved-resolvers"
+		iifname "inside.150" oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto tcp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 jump allowed comment "rule:dns-to-approved-resolvers"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto udp th dport 53 ct mark and 0x8000 == 0 log prefix "ngfw dns-to-approved-resolvers allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto udp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 jump allowed comment "rule:dns-to-approved-resolvers"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto udp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 jump allowed comment "rule:dns-to-approved-resolvers"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto tcp th dport 53 ct mark and 0x8000 == 0 log prefix "ngfw dns-to-approved-resolvers allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto tcp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 jump allowed comment "rule:dns-to-approved-resolvers"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" ip daddr { 192.168.1.97, 192.168.1.98 } meta l4proto tcp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 jump allowed comment "rule:dns-to-approved-resolvers"
 		iifname "inside.150" oifname "outside" meta l4proto udp th dport 53 counter log prefix "ngfw block-other-dns reset " ct mark set ct mark or 0x4000 reject with icmpx type admin-prohibited comment "rule:block-other-dns"
 		iifname "inside.150" oifname "outside" meta l4proto tcp th dport 53 counter log prefix "ngfw block-other-dns reset " ct mark set ct mark or 0x4000 reject with tcp reset comment "rule:block-other-dns"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto udp th dport 53 counter log prefix "ngfw block-other-dns reset " ct mark set ct mark or 0x4000 reject with icmpx type admin-prohibited comment "rule:block-other-dns"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport 53 counter log prefix "ngfw block-other-dns reset " ct mark set ct mark or 0x4000 reject with tcp reset comment "rule:block-other-dns"
 		iifname "inside.150" oifname "outside" meta l4proto tcp th dport { 80, 443 } ct mark and 0x8000 == 0 log prefix "ngfw web allow " ct mark set ct mark or 0x8000
-		iifname "inside.150" oifname "outside" meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x00050800 jump allowed comment "rule:web"
+		iifname "inside.150" oifname "outside" meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x00050800 ct label set 1 jump allowed comment "rule:web"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport { 80, 443 } ct mark and 0x8000 == 0 log prefix "ngfw web allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x00050800 jump allowed comment "rule:web"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x00050800 ct label set 1 jump allowed comment "rule:web"
 		iifname "inside.150" oifname "outside" meta l4proto udp th dport 123 ct mark and 0x8000 == 0 log prefix "ngfw time allow " ct mark set ct mark or 0x8000
-		iifname "inside.150" oifname "outside" meta l4proto udp th dport 123 counter ct mark set ct mark and 0x0000f7ff or 0x00060800 jump allowed comment "rule:time"
+		iifname "inside.150" oifname "outside" meta l4proto udp th dport 123 counter ct mark set ct mark and 0x0000f7ff or 0x00060800 ct label set 1 jump allowed comment "rule:time"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto udp th dport 123 ct mark and 0x8000 == 0 log prefix "ngfw time allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto udp th dport 123 counter ct mark set ct mark and 0x0000f7ff or 0x00060800 jump allowed comment "rule:time"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto udp th dport 123 counter ct mark set ct mark and 0x0000f7ff or 0x00060800 ct label set 1 jump allowed comment "rule:time"
 		iifname "inside.150" oifname "outside" meta l4proto tcp th dport { 465, 587, 993 } ct mark and 0x8000 == 0 log prefix "ngfw mail allow " ct mark set ct mark or 0x8000
-		iifname "inside.150" oifname "outside" meta l4proto tcp th dport { 465, 587, 993 } counter ct mark set ct mark and 0x0000f7ff or 0x00070800 jump allowed comment "rule:mail"
+		iifname "inside.150" oifname "outside" meta l4proto tcp th dport { 465, 587, 993 } counter ct mark set ct mark and 0x0000f7ff or 0x00070800 ct label set 1 jump allowed comment "rule:mail"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport { 465, 587, 993 } ct mark and 0x8000 == 0 log prefix "ngfw mail allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport { 465, 587, 993 } counter ct mark set ct mark and 0x0000f7ff or 0x00070800 jump allowed comment "rule:mail"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport { 465, 587, 993 } counter ct mark set ct mark and 0x0000f7ff or 0x00070800 ct label set 1 jump allowed comment "rule:mail"
 		iifname "inside.150" oifname "outside" meta l4proto icmp ct mark and 0x8000 == 0 log prefix "ngfw ping-out allow " ct mark set ct mark or 0x8000
-		iifname "inside.150" oifname "outside" meta l4proto icmp counter ct mark set ct mark and 0x0000f7ff or 0x00080800 jump allowed comment "rule:ping-out"
+		iifname "inside.150" oifname "outside" meta l4proto icmp counter ct mark set ct mark and 0x0000f7ff or 0x00080800 ct label set 1 jump allowed comment "rule:ping-out"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto icmp ct mark and 0x8000 == 0 log prefix "ngfw ping-out allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto icmp counter ct mark set ct mark and 0x0000f7ff or 0x00080800 jump allowed comment "rule:ping-out"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto icmp counter ct mark set ct mark and 0x0000f7ff or 0x00080800 ct label set 1 jump allowed comment "rule:ping-out"
 		iifname "inside.150" oifname "outside" counter log prefix "ngfw deny-other-outbound deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-other-outbound"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" counter log prefix "ngfw deny-other-outbound deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-other-outbound"
 		iifname "inside.150" oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw inside-to-dmz allow " ct mark set ct mark or 0x8000
-		iifname "inside.150" oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000a0800 jump allowed comment "rule:inside-to-dmz"
+		iifname "inside.150" oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000a0800 ct label set 1 jump allowed comment "rule:inside-to-dmz"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw inside-to-dmz allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000a0800 jump allowed comment "rule:inside-to-dmz"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000a0800 ct label set 1 jump allowed comment "rule:inside-to-dmz"
 		iifname "inside.151" oifname "inside.150" counter log prefix "ngfw dmz-to-inside deny " ct mark set ct mark or 0x4000 drop comment "rule:dmz-to-inside"
 		iifname "sjbd-c" ip dscp 3 oifname "sjbd-s" fib daddr oifname "inside.150" counter log prefix "ngfw dmz-to-inside deny " ct mark set ct mark or 0x4000 drop comment "rule:dmz-to-inside"
 		iifname "inside.151" oifname "outside" ip saddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw dmz-out allow " ct mark set ct mark or 0x8000
-		iifname "inside.151" oifname "outside" ip saddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000c0800 jump allowed comment "rule:dmz-out"
+		iifname "inside.151" oifname "outside" ip saddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000c0800 ct label set 1 jump allowed comment "rule:dmz-out"
 		iifname "sjbd-c" ip dscp 3 oifname "sjbd-s" fib daddr oifname "outside" ip saddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw dmz-out allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 3 oifname "sjbd-s" fib daddr oifname "outside" ip saddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000c0800 jump allowed comment "rule:dmz-out"
+		iifname "sjbd-c" ip dscp 3 oifname "sjbd-s" fib daddr oifname "outside" ip saddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000f7ff or 0x000c0800 ct label set 1 jump allowed comment "rule:dmz-out"
 		iifname "outside" oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } ct mark and 0x8000 == 0 log prefix "ngfw web-to-dmz allow " ct mark set ct mark or 0x8000
-		iifname "outside" oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x000d0800 jump allowed comment "rule:web-to-dmz"
+		iifname "outside" oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x000d0800 ct label set 1 jump allowed comment "rule:web-to-dmz"
 		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } ct mark and 0x8000 == 0 log prefix "ngfw web-to-dmz allow " ct mark set ct mark or 0x8000
-		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x000d0800 jump allowed comment "rule:web-to-dmz"
+		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x000d0800 ct label set 1 jump allowed comment "rule:web-to-dmz"
 		iifname "outside" oifname "inside.150" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-inbound"
 		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.150" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-inbound"
 		counter log prefix "ngfw deny-all deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-all"

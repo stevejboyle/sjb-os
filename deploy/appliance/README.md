@@ -354,14 +354,16 @@ nothing. Then, in this order:
    enforcement may not match the running revision until the next good
    commit or a restart of ngfwd.
 4. If the policy changed, **every existing connection is re-evaluated**:
-   ngfwd clears the connection-tracking table, so on its next packet each
-   connection meets the new rules as if new. Connections the new policy
-   allows carry on (TCP is picked up mid-stream; NATed and long-idle
-   connections may need to reconnect); connections it denies stop. A
-   connection that a rule allows only by application is identified again
-   from mid-stream and may be cut off, so expect to reconnect those.
-   Management (mgmt) is never filtered and isn't affected. A commit whose
-   compiled firewall ruleset is unchanged leaves connections alone.
+   ngfwd marks every connection for a recheck (it clears a conntrack label;
+   nothing is deleted). On the client's next packet the connection meets
+   the new rules as if new: if they still allow it, it carries on, with its
+   NAT, its application and its IPS inspection; if they deny it, it stops.
+   The server's packets pass until then, so a deny takes effect within one
+   round trip of the client's next packet. Management (mgmt) is never
+   filtered and isn't affected. A commit whose compiled firewall ruleset is
+   unchanged leaves connections alone. (Before 0.9.19-r02 ngfwd cleared the
+   connection-tracking table instead, which also cut allowed connections
+   where the server was sending, decrypted ones too, and NATed ones.)
 
 Only step 2 is atomic. Routing (FRR), DHCP (Kea), the IPS, interface
 addresses and VLANs **converge afterwards**: the commit reports problems

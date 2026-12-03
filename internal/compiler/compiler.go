@@ -148,7 +148,10 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 	b.WriteString("\t\ttype filter hook forward priority filter; policy drop;\n")
 	if c.appMode {
 		fmt.Fprintf(&b, "\t\tct mark and 0x%x == 0x%x drop comment \"app-identification: denied once identified\"\n", DeniedBit, DeniedBit)
-		fmt.Fprintf(&b, "\t\tct state established ct mark and 0x%x == 0x%x accept\n", FinalBit, FinalBit)
+		// Final connections checked under this policy pass; one a commit
+		// marked for a recheck (CheckedLabel cleared) goes through the rules
+		// again on its next packet in the original direction.
+		fmt.Fprintf(&b, "\t\tct state established ct mark and 0x%x == 0x%x ct label %d accept\n", FinalBit, FinalBit, CheckedLabel)
 		// Replies of a connection the rules let through (not denied: that's
 		// above) pass; the rules judge the original direction.
 		b.WriteString("\t\tct state established ct direction reply accept\n")
@@ -157,7 +160,14 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 		if cfg.IPSActive() {
 			fmt.Fprintf(&b, "\t\tct mark and 0x%x == 0x%x drop comment \"ips: blocked connection\"\n", DeniedBit, DeniedBit)
 		}
-		b.WriteString("\t\tct state established,related accept\n")
+		// Connections checked under this policy pass. A commit (or a tag
+		// change) clears the label instead of flushing conntrack, so NAT and
+		// every connection's state stay: the client's next packet goes
+		// through the rules below like a new connection's, and the server's
+		// packets pass meanwhile.
+		fmt.Fprintf(&b, "\t\tct state established,related ct label %d accept\n", CheckedLabel)
+		b.WriteString("\t\tct state related accept\n")
+		b.WriteString("\t\tct state established ct direction reply accept comment \"rechecked on the client's next packet\"\n")
 	}
 	b.WriteString("\t\tct state invalid drop\n")
 	c.trunkDrop(&b, true)
@@ -373,6 +383,14 @@ func IPSSeverityMark(severity string) uint32 {
 // keepLow keeps the ct mark's low bits except the session-log bit when a
 // rule re-tags a connection.
 const keepLow = 0x0000ffff &^ SessionBit
+
+// CheckedLabel is the conntrack label bit (ct label) a connection carries
+// once the rules have let it through under the current policy. A commit
+// that changes the policy, and a tag change, clear it (conntrack -U
+// --label-del) instead of flushing conntrack, so connections and their NAT
+// keep their state and are rechecked on the client's next packet.
+// conntrack-tools names it sjb-checked in /etc/xtables/connlabel.conf.
+const CheckedLabel = 1
 
 // ipsRule is an allow rule with an IPS profile: its ct mark tag and profile.
 type ipsRule struct {
@@ -864,6 +882,7 @@ func (c *compiler) appModeLines(r config.Rule, match []string, v verdict, appMat
 		}
 	}
 	logStmt := fmt.Sprintf("log prefix \"ngfw %s %s \"", r.Name, r.Action)
+	checked := fmt.Sprintf("ct label set %d", CheckedLabel)
 	var lines []string
 	if r.Action != "allow" {
 		for _, t := range terms {
@@ -886,11 +905,11 @@ func (c *compiler) appModeLines(r config.Rule, match []string, v verdict, appMat
 		switch {
 		case c.ruleIdx < c.firstApp:
 			// Above every application rule: nothing can shift; final now.
-			stmts = append(stmts, fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag|FinalBit), "accept")
+			stmts = append(stmts, fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag|FinalBit), checked, "accept")
 		default:
 			// Always rewrite the rule bits: a connection re-evaluated here may
 			// carry another rule's tag from an earlier packet.
-			stmts = append(stmts, fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag), "jump allowed")
+			stmts = append(stmts, fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag), checked, "jump allowed")
 		}
 		lines = append(lines, join(match, t, append(stmts, comment)))
 	}
@@ -901,7 +920,7 @@ func (c *compiler) appModeLines(r config.Rule, match []string, v verdict, appMat
 		// profile sees these packets.
 		lines = append(lines, join(match, []string{fmt.Sprintf("ct mark and 0x%x == 0", AppMask|AppDoneBit),
 			fmt.Sprintf("ct packets < %d", AppPendingPackets), "counter",
-			fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag), "accept",
+			fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag), checked, "accept",
 			fmt.Sprintf("comment \"rule:%s (application pending)\"", r.Name)}))
 	}
 	return lines
@@ -973,7 +992,7 @@ type verdict struct{ match, verdict string }
 func verdicts(action string, svc *svcTerm) []verdict {
 	switch action {
 	case "allow":
-		return []verdict{{verdict: "accept"}}
+		return []verdict{{verdict: fmt.Sprintf("ct label set %d accept", CheckedLabel)}}
 	case "deny":
 		return []verdict{{verdict: "drop"}}
 	}

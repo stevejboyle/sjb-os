@@ -277,6 +277,53 @@ else
 	grep -qE 'packets [1-9].*quic' <<<"$(in_fw nft list chain inet ngfw decrypt)" && pass "QUIC dropped for decrypted traffic" || fail "QUIC not dropped"
 fi
 
+# --- a policy commit while a decrypted connection streams --------------------------
+# A commit that changes the policy has established connections re-evaluated
+# (a recheck label, 0.9.19-r02; before, a conntrack flush, which cut both of
+# these). A decrypted connection through tlsd and a routed one must survive
+# it while the rules still allow them.
+cat "$WORK/testca.crt" "$WORK/sjb-ca.crt" >"$WORK/both-cas.crt"
+le() { python3 -c 'import sys; sys.exit(0 if sys.argv[1] and float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$1" "$2" 2>/dev/null; }
+cat >"$WORK/stream.py" <<'PY'
+import socket, ssl, sys, time
+ctx = ssl.create_default_context(cafile=sys.argv[1]); dur = float(sys.argv[2])
+t0, lines, last, buf, end = time.time(), 0, None, b"", "?"
+try:
+    with socket.create_connection(("203.0.113.10", 443), timeout=5) as raw, ctx.wrap_socket(raw, server_hostname="shop.example") as s:
+        s.sendall(b"GET /stream HTTP/1.0\r\nHost: shop.example\r\n\r\n"); s.settimeout(5); end = "still-open"
+        while time.time() - t0 < dur:
+            c = s.recv(4096)
+            if not c:
+                end = "eof"; break
+            buf += c
+            if buf.count(b"\n") > lines:
+                lines, last = buf.count(b"\n"), time.time()
+except Exception as e:
+    end = "error:" + type(e).__name__
+print(lines, round((last or t0) - t0, 2), end)
+PY
+ip netns exec ngfw-users python3 "$WORK/stream.py" "$WORK/both-cas.crt" 14 >"$WORK/stream.out" 2>&1 &
+SP=$!
+sleep 4
+cp "$WORK/fw.yaml" "$WORK/fw-commit.yaml"
+cat >>"$WORK/fw-commit.yaml" <<'EOF'
+  - name: extra-for-the-commit-test
+    from: [users]
+    to: [internet]
+    destination: [denied-server]
+    action: deny
+EOF
+tc=$(date +%s.%N)
+fw load "$WORK/fw-commit.yaml" >/dev/null && fw commit -m "policy change while streaming" >/dev/null || fail "commit while streaming"
+wait $SP
+read -r sl slast send <"$WORK/stream.out"
+# Lines arrive every 100 ms: a connection that survived has its last line
+# near the end (14 s) and is still open.
+[[ $send == still-open ]] && le 12.5 "$slast" &&
+	pass "a policy commit while a decrypted connection streams: it carries on (${sl} lines, the last at ${slast} s of 14)" ||
+	fail "a policy commit cut the decrypted stream: $(cat "$WORK/stream.out") (the commit at $(echo "$tc" | cut -c1-14))"
+fw load "$WORK/fw.yaml" >/dev/null && fw commit -m "back" >/dev/null
+
 # --- tlsd outage under load (lab/gate-decrypt-outage.sh) -------------------------
 . ./lab/gate-decrypt-outage.sh
 
@@ -294,6 +341,18 @@ out=$(client shop.example 203.0.113.10 "$WORK/testca.crt" /back)
 sed -i 's/^  hostname: fw-lab/  hostname: fw-lab\n  decryption: "off"/; /^  decryption: observe/d' "$WORK/fw.yaml"
 fw load "$WORK/fw.yaml" >/dev/null && fw commit -m off >/dev/null
 grep -q "chain decrypt " <<<"$(in_fw nft list table inet ngfw)" && fail "decrypt chain still there" || pass "decryption off: no hand-over chain"
+
+# The same commit while a routed (undecrypted) connection streams.
+ip netns exec ngfw-users python3 "$WORK/stream.py" "$WORK/both-cas.crt" 14 >"$WORK/stream.out" 2>&1 &
+SP=$!
+sleep 4
+sed -i 's/^  hostname: fw-lab/  hostname: fw-lab\n  decryption: "off"/; /^  decryption: observe/d' "$WORK/fw-commit.yaml"
+fw load "$WORK/fw-commit.yaml" >/dev/null && fw commit -m "policy change while streaming, routed" >/dev/null || fail "commit while streaming (routed)"
+wait $SP
+read -r sl slast send <"$WORK/stream.out"
+[[ $send == still-open ]] && le 12.5 "$slast" &&
+	pass "a policy commit while a routed connection streams: it carries on (${sl} lines, the last at ${slast} s of 14)" ||
+	fail "a policy commit cut the routed stream: $(cat "$WORK/stream.out")"
 
 echo
 ((FAILS == 0)) && echo "decryption gate: all checks passed" || echo "decryption gate: $FAILS failed"

@@ -18,7 +18,7 @@ table inet ngfw {
 	chain forward {
 		type filter hook forward priority filter; policy drop;
 		ct mark and 0x4000 == 0x4000 drop comment "app-identification: denied once identified"
-		ct state established ct mark and 0x2000 == 0x2000 accept
+		ct state established ct mark and 0x2000 == 0x2000 ct label 1 accept
 		ct state established ct direction reply accept
 		ct state related ct mark set ct mark or 0x2000 accept
 		ct state invalid drop
@@ -27,7 +27,7 @@ table inet ngfw {
 		iifname "inside" oifname "outside" meta l4proto tcp ct mark and 0x7ff == 37 counter log prefix "ngfw no-p2p reset " ct mark set ct mark or 0x4000 reject with tcp reset comment "rule:no-p2p"
 		iifname "inside" oifname "outside" ct mark and 0x7ff == 37 counter log prefix "ngfw no-p2p reset " ct mark set ct mark or 0x4000 reject with icmpx type admin-prohibited comment "rule:no-p2p"
 		iifname "inside" oifname "outside" ct mark and 0x8000 == 0 log prefix "ngfw inside-out allow " ct mark set ct mark or 0x8000
-		iifname "inside" oifname "outside" counter ct mark set ct mark and 0x0000f7ff or 0x00040800 jump allowed comment "rule:inside-out"
+		iifname "inside" oifname "outside" counter ct mark set ct mark and 0x0000f7ff or 0x00040800 ct label set 1 jump allowed comment "rule:inside-out"
 		counter comment "default-deny"
 	}
 

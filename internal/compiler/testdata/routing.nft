@@ -9,9 +9,11 @@ table inet ngfw {
 
 	chain forward {
 		type filter hook forward priority filter; policy drop;
-		ct state established,related accept
+		ct state established,related ct label 1 accept
+		ct state related accept
+		ct state established ct direction reply accept comment "rechecked on the client's next packet"
 		ct state invalid drop
-		iifname "inside" oifname "outside" ip saddr 10.10.1.0/24 counter accept comment "rule:inside-out"
+		iifname "inside" oifname "outside" ip saddr 10.10.1.0/24 counter ct label set 1 accept comment "rule:inside-out"
 		counter comment "default-deny"
 	}
 

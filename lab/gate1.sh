@@ -98,10 +98,28 @@ expect ok "users zone can ping the firewall" can_fw_ping
 expect blocked "users zone cannot reach services on the firewall" can_fw_svc
 
 # --- 3. tag API (REST): block a host in under 1 second ---------------------------
-# Hold a TCP session open first; quarantining the host must clear it.
-ip netns exec ngfw-users bash -c 'exec 3<>/dev/tcp/203.0.113.10/80; sleep 20' 2>/dev/null &
+# Hold a TCP session open first; quarantining the host must cut it. The
+# connection stays in conntrack (0.9.19-r02: a tag change marks the host's
+# connections for a recheck instead of flushing them), so what counts is
+# that the session no longer works: a request on it after the quarantine
+# gets no answer.
+cat >"$WORK/hold.py" <<'PY'
+import os, socket, sys, time
+go = sys.argv[1]
+s = socket.create_connection(("203.0.113.10", 80), timeout=5)
+print("open", flush=True)
+while not os.path.exists(go):
+    time.sleep(0.05)
+s.settimeout(2)
+try:
+    s.sendall(b"GET / HTTP/1.0\r\n\r\n")
+    print("answered" if s.recv(100) else "closed", flush=True)
+except Exception as e:
+    print(type(e).__name__, flush=True)
+PY
+ip netns exec ngfw-users python3 "$WORK/hold.py" "$WORK/go" >"$WORK/hold.out" 2>&1 &
 HOLD_PID=$!
-sleep 0.5
+for _ in $(seq 50); do grep -q open "$WORK/hold.out" 2>/dev/null && break; sleep 0.1; done
 tcp_sessions() { in_fw conntrack -L -p tcp -s "$USER_IP" 2>/dev/null | grep -c ESTABLISHED; }
 [[ $(tcp_sessions) -ge 1 ]] && pass "open TCP session tracked before quarantine" || fail "no TCP session to test with"
 t0=$(ms)
@@ -111,8 +129,9 @@ t1=$(ms)
 expect blocked "REST register quarantine" can_ping
 elapsed=$((t1 - t0))
 if (( elapsed < 1000 )); then pass "tag API applied in ${elapsed} ms (< 1000)"; else fail "tag API took ${elapsed} ms"; fi
-[[ $(tcp_sessions) -eq 0 ]] && pass "quarantine cleared the host's open TCP session" || fail "TCP session survived quarantine"
-kill "$HOLD_PID" 2>/dev/null
+touch "$WORK/go"; wait "$HOLD_PID"
+h=$(tail -1 "$WORK/hold.out")
+[[ $h != answered ]] && pass "quarantine cut the host's open TCP session (a request on it: $h)" || fail "TCP session survived quarantine (a request on it was answered)"
 
 code=$(in_fw curl -s -o /dev/null -w '%{http_code}' -d "{\"ip\":\"$USER_IP\",\"tags\":[\"x\"]}" "$API/api/v1/tags/register")
 [[ $code == 401 ]] && pass "REST without key rejected (401)" || fail "REST without key returned $code"

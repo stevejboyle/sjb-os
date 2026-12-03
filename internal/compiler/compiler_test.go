@@ -102,10 +102,10 @@ func TestExpansion(t *testing.T) {
 	}}
 	res := compile(t, c)
 	for _, want := range []string{
-		`iifname "eth1" oifname { "eth2", "eth3" } ip saddr 10.0.0.1 meta l4proto tcp th dport { 80, 443, 8080 } counter accept comment "rule:r"`,
-		`ip saddr 10.0.0.1 meta l4proto udp th dport 53 counter accept`,
-		`ip saddr @dag_bad_actors meta l4proto tcp th dport { 80, 443, 8080 } counter accept`,
-		`ip saddr @dag_bad_actors meta l4proto udp th dport 53 counter accept`,
+		`iifname "eth1" oifname { "eth2", "eth3" } ip saddr 10.0.0.1 meta l4proto tcp th dport { 80, 443, 8080 } counter ct label set 1 accept comment "rule:r"`,
+		`ip saddr 10.0.0.1 meta l4proto udp th dport 53 counter ct label set 1 accept`,
+		`ip saddr @dag_bad_actors meta l4proto tcp th dport { 80, 443, 8080 } counter ct label set 1 accept`,
+		`ip saddr @dag_bad_actors meta l4proto udp th dport 53 counter ct label set 1 accept`,
 		`set dag_bad_actors {`,
 	} {
 		if !strings.Contains(res.Ruleset, want) {
@@ -226,7 +226,7 @@ func TestAppIDOff(t *testing.T) {
 	c.Rules = []config.Rule{{Name: "web", From: []string{"a"}, To: []string{"b"}, Service: []string{"web"}, Action: "allow", Log: true}}
 	on := compile(t, c).Ruleset
 	if !strings.Contains(on, "chain appid {") || !strings.Contains(on, "queue flags bypass,fanout to 0-1") ||
-		!strings.Contains(on, "ct mark set ct mark and 0x0000f7ff or 0x00010800 accept") {
+		!strings.Contains(on, "ct mark set ct mark and 0x0000f7ff or 0x00010800 ct label set 1 accept") {
 		t.Fatalf("App Identification on (default):\n%s", on)
 	}
 	c.System.AppID = "off"
@@ -250,24 +250,24 @@ func TestAppPolicy(t *testing.T) {
 	for _, want := range []string{
 		"chain allowed {",
 		"ct mark and 0x4000 == 0x4000 drop",
-		"ct state established ct mark and 0x2000 == 0x2000 accept",
+		"ct state established ct mark and 0x2000 == 0x2000 ct label 1 accept",
 		"ct state related ct mark set ct mark or 0x2000 accept",
 		"ct state established ct direction reply accept",
 		// Above every app rule: final at once.
-		`meta l4proto udp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00002000 accept comment "rule:early"`,
+		`meta l4proto udp th dport 53 counter ct mark set ct mark and 0x0000f7ff or 0x00002000 ct label set 1 accept comment "rule:early"`,
 		// Deny by app: both apps in one set, denied bit, logged inline.
 		`ct mark and 0x7ff { 124, 133 } counter log prefix "ngfw no-tube deny " ct mark set ct mark or 0x4000 drop comment "rule:no-tube"`,
 		// Logged app allow: log once, tag with the rule, then allowed.
 		`ct mark and 0x7ff == 92 ct mark and 0x8000 == 0 log prefix "ngfw ssh-only allow " ct mark set ct mark or 0x8000`,
-		`ct mark and 0x7ff == 92 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 jump allowed comment "rule:ssh-only"`,
+		`ct mark and 0x7ff == 92 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 jump allowed comment "rule:ssh-only"`,
 		// unknown: app 0, classification done.
-		`ct mark and 0x17ff == 0x1000 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 jump allowed`,
+		`ct mark and 0x17ff == 0x1000 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 jump allowed`,
 		// Not known yet: through, not final, at most AppPendingPackets packets,
 		// tagged with the rule.
-		`ct mark and 0x17ff == 0 ct packets < 40 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 accept comment "rule:ssh-only (application pending)"`,
+		`ct mark and 0x17ff == 0 ct packets < 40 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 accept comment "rule:ssh-only (application pending)"`,
 		// Below an app rule: final only via allowed, and its (empty) tag
 		// replaces whatever an earlier evaluation wrote.
-		`counter ct mark set ct mark and 0x0000f7ff or 0x00000000 jump allowed comment "rule:rest"`,
+		`counter ct mark set ct mark and 0x0000f7ff or 0x00000000 ct label set 1 jump allowed comment "rule:rest"`,
 	} {
 		if !strings.Contains(rs, want) {
 			t.Errorf("missing %q in:\n%s", want, rs)
@@ -295,16 +295,16 @@ func TestAppPolicyWithIPS(t *testing.T) {
 	}
 	rs := compile(t, c).Ruleset
 	tag := fmt.Sprintf("0x%08x", 1<<RuleShift)
-	pending := fmt.Sprintf(`ct mark and 0x17ff == 0 ct packets < %d counter ct mark set ct mark and 0x0000f7ff or %s accept comment "rule:web-apps (application pending)"`, AppPendingPackets, tag)
+	pending := fmt.Sprintf(`ct mark and 0x17ff == 0 ct packets < %d counter ct mark set ct mark and 0x0000f7ff or %s ct label set 1 accept comment "rule:web-apps (application pending)"`, AppPendingPackets, tag)
 	for _, want := range []string{
 		pending,
 		// Identified as http: same tag, then allowed.
-		"ct mark set ct mark and 0x0000f7ff or " + tag + " jump allowed comment \"rule:web-apps\"",
+		"ct mark set ct mark and 0x0000f7ff or " + tag + " ct label set 1 jump allowed comment \"rule:web-apps\"",
 		// The IPS queue selects exactly that tag; the profile enforces it.
 		"ct mark and 0xffff0000 == " + tag + " queue flags bypass,fanout to 2-3",
 		tag + " : jump ips_p0",
 		// The rule below clears the tag if the connection ends up there.
-		`ct mark set ct mark and 0x0000f7ff or 0x00000000 jump allowed comment "rule:rest"`,
+		`ct mark set ct mark and 0x0000f7ff or 0x00000000 ct label set 1 jump allowed comment "rule:rest"`,
 	} {
 		if !strings.Contains(rs, want) {
 			t.Errorf("missing %q in:\n%s", want, rs)
@@ -361,9 +361,9 @@ func TestIPS(t *testing.T) {
 	for _, want := range []string{
 		"ct mark and 0x4000 == 0x4000 drop",
 		// Logged: rule tag and session bit; unlogged with IPS: tag only.
-		`ct mark set ct mark and 0x0000f7ff or 0x00010800 accept comment "rule:web"`,
-		`ct mark set ct mark and 0x0000f7ff or 0x00020000 accept comment "rule:rest"`,
-		`counter accept comment "rule:plain"`,
+		`ct mark set ct mark and 0x0000f7ff or 0x00010800 ct label set 1 accept comment "rule:web"`,
+		`ct mark set ct mark and 0x0000f7ff or 0x00020000 ct label set 1 accept comment "rule:rest"`,
+		`counter ct label set 1 accept comment "rule:plain"`,
 		"ct mark and 0xffff0000 { 0x00010000, 0x00020000 } queue flags bypass,fanout to 2-3",
 		// loose: critical from the default, major alerted.
 		`comment "ips:loose critical"`,
@@ -518,19 +518,19 @@ func TestGeoFailClosed(t *testing.T) {
 		{name: "missing db, negated reset on destination", rule: config.Rule{Destination: []string{"country:US"}, DestinationNegate: true, Action: "reset"},
 			want: []string{`meta l4proto tcp counter reject with tcp reset comment "rule:r"`, `counter reject with icmpx type admin-prohibited comment "rule:r"`}},
 		{name: "missing db, mixed allow keeps the addresses", rule: config.Rule{Source: []string{"country:US", "h1"}, Action: "allow"},
-			want: []string{`ip saddr 10.0.0.1 counter accept comment "rule:r"`}},
+			want: []string{`ip saddr 10.0.0.1 counter ct label set 1 accept comment "rule:r"`}},
 		{name: "missing db, mixed negated allow", rule: config.Rule{Source: []string{"country:US", "h1"}, SourceNegate: true, Action: "allow"}, none: true},
 		{name: "missing db, mixed deny becomes any", rule: config.Rule{Source: []string{"country:US", "h1"}, Action: "deny"},
 			want: []string{`counter drop comment "rule:r"`}},
 		{name: "missing db, group allow", rule: config.Rule{Source: []string{"geo-grp"}, Action: "allow"},
-			want: []string{`ip saddr 10.0.0.1 counter accept comment "rule:r"`}},
+			want: []string{`ip saddr 10.0.0.1 counter ct label set 1 accept comment "rule:r"`}},
 		{name: "missing db, negated group deny", rule: config.Rule{Destination: []string{"geo-grp"}, DestinationNegate: true, Action: "deny"},
 			want: []string{`counter drop comment "rule:r"`}},
 		{name: "partial db without the country, deny", geo: partialGeo{"CN": us}, rule: config.Rule{Source: []string{"country:US"}, Action: "deny"},
 			want: []string{`counter drop comment "rule:r"`}},
 		{name: "partial db without the country, negated allow", geo: partialGeo{"CN": us}, rule: config.Rule{Source: []string{"country:US"}, SourceNegate: true, Action: "allow"}, none: true},
 		{name: "partial db with the country", geo: partialGeo{"US": us}, rule: config.Rule{Source: []string{"country:US"}, SourceNegate: true, Action: "allow"},
-			want: []string{`ip saddr != @geo_us counter accept comment "rule:r"`}},
+			want: []string{`ip saddr != @geo_us counter ct label set 1 accept comment "rule:r"`}},
 		{name: "full db, country with no addresses (known empty)", geo: fakeGeo{"CN": us}, rule: config.Rule{Source: []string{"country:US"}, Action: "deny"},
 			want: []string{`ip saddr @geo_us counter drop comment "rule:r"`}},
 	}

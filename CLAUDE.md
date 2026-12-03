@@ -164,7 +164,7 @@ internal/daemon/    commit/rollback/confirm, tag ops, mgmt + tag API handlers
 internal/store/     candidate and numbered revisions on disk
 internal/tags/      tag -> IP registry with TTL, persisted to JSON
 internal/nft/       nft -f runner (and a fake for tests)
-internal/conntrack/ conntrack flushes so policy changes hit existing flows
+internal/conntrack/ rechecks (clears the checked ct label) so policy changes hit existing flows
 internal/diff/      line diff for `fwctl diff`
 internal/geoip/     country and AS databases: DB-IP country lite CSV -> merged
                     IPv4 ranges per country (countries-v4.txt.gz + meta.json),
@@ -266,7 +266,7 @@ records `+local-changes` in its source manifest.
   per statement); Result.Script() is what ngfwd applies, so ranges go in the
   same atomic transaction as the ruleset. Result.Ruleset stays readable
   (preview), and policyOf leaves the elements out, so a database refresh is
-  not a policy change (no conntrack flush, no revision).
+  not a policy change (no recheck, no revision).
 - Negated sides (SourceNegate/DestinationNegate) compile to one rule that
   excludes every term (`ip saddr != {..} ip saddr != @geo_us`); covers()
   treats a negated side as covering nothing but any.
@@ -466,8 +466,14 @@ live address (commit and the 10 s resync); clients on the server's own
 network are masqueraded (postrouting, first, no `ct status dnat` so tlsd's
 loop leg matches too). The server must be in the arrival interface's
 VRF (conntrack zones). A commit (or rollback) that changes the compiled
-policy flushes conntrack, so established sessions are re-evaluated against
-it; tag registration flushes the host's entries, daemon start flushes all.
+policy has established sessions re-evaluated: never a conntrack flush (that
+dropped NAT and stalled connections where the server sends), but a recheck
+(0.9.19-r02): the forward chain accepts established traffic only with the
+checked label (compiler.CheckedLabel, ct label 1; every accepting rule sets
+it), and internal/conntrack clears it (`conntrack -U --label-del
+sjb-checked`, name in /etc/xtables/connlabel.conf, which it ensures); the
+client's next packet goes through the rules again, server packets pass
+meanwhile. Tag registration rechecks the host's entries, daemon start all.
 lab/gate-sessions.sh checks this. Rules naming applications allow at most
 compiler.AppPendingPackets (40) packets of a connection before its app is
 known, tagged with the rule so its IPS profile inspects them. Inspection

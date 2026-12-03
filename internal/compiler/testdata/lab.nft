@@ -16,11 +16,13 @@ table inet ngfw {
 
 	chain forward {
 		type filter hook forward priority filter; policy drop;
-		ct state established,related accept
+		ct state established,related ct label 1 accept
+		ct state related accept
+		ct state established ct direction reply accept comment "rechecked on the client's next packet"
 		ct state invalid drop
 		iifname "veth-users" ip saddr @dag_quarantine counter log prefix "ngfw block-quarantined deny " drop comment "rule:block-quarantined"
-		iifname "veth-users" oifname "veth-inet" ip saddr 10.10.1.0/24 meta l4proto icmp counter accept comment "rule:allow-ping"
-		iifname "veth-users" oifname "veth-inet" ip saddr 10.10.1.0/24 meta l4proto tcp th dport 80 counter log prefix "ngfw allow-web allow " ct mark set ct mark and 0x0000f7ff or 0x00030800 accept comment "rule:allow-web"
+		iifname "veth-users" oifname "veth-inet" ip saddr 10.10.1.0/24 meta l4proto icmp counter ct label set 1 accept comment "rule:allow-ping"
+		iifname "veth-users" oifname "veth-inet" ip saddr 10.10.1.0/24 meta l4proto tcp th dport 80 counter log prefix "ngfw allow-web allow " ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 accept comment "rule:allow-web"
 		counter comment "default-deny"
 	}
 
