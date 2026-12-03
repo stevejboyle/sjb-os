@@ -347,14 +347,25 @@ func (d *Daemon) SetSysRoot(dir string) { d.sysRoot = dir }
 // Bonds reports each configured bond's live state: its active member and
 // each member's link. It reads sysfs without holding d.mu.
 func (d *Daemon) Bonds() []netdev.BondStatus {
-	d.mu.Lock()
-	want, root := slices.Clone(d.wantNet.Bonds), d.sysRoot
-	d.mu.Unlock()
-	if root == "" {
-		root = "/sys"
+	// The running config as published for monitoring: no d.mu, so a long
+	// commit doesn't hold up show interfaces or a scrape.
+	return bondStates(d.metrics.running.Load(), d.sysRootOr())
+}
+
+// sysRootOr is /sys, or the test root. sysRoot is set before Start only.
+func (d *Daemon) sysRootOr() string {
+	if d.sysRoot == "" {
+		return "/sys"
 	}
+	return d.sysRoot
+}
+
+func bondStates(cfg *config.Config, root string) []netdev.BondStatus {
 	out := []netdev.BondStatus{}
-	for _, b := range want {
+	if cfg == nil {
+		return out
+	}
+	for _, b := range cfg.Bonds {
 		st := netdev.ReadBond(root, b.Name)
 		for _, m := range b.Members {
 			if !slices.ContainsFunc(st.Members, func(x netdev.BondMember) bool { return x.Name == m }) {

@@ -48,7 +48,11 @@ const shellHelp = `SJB-OS commands:
   show revisions              commit history
   show revision N             the config committed as revision N
   show tags [TAG]             tag registrations
-  show interfaces             interface addresses
+  show interfaces             interface addresses; bonds with their members
+                              (active, backup, link state)
+  show lldp                   LLDP: state, mode, the interfaces it runs on
+  show lldp neighbors         what LLDP has heard: neighbour, port, management
+                              address, chassis ID
   show arp [INTERFACE]        ARP table (IPv4 neighbours), all interfaces or one
   show routes [vrf NAME]      static routes from the config, then the routing
                               tables (forwarding, each VRF, management)
@@ -614,6 +618,10 @@ func showCmd(args []string) error {
 		return showLogForwarding()
 	case what == "snmp" && len(rest) == 0:
 		return showSNMP()
+	case what == "lldp" && len(rest) == 0:
+		return showLLDP(false)
+	case what == "lldp" && len(rest) == 1 && (rest[0] == "neighbors" || rest[0] == "neighbours"):
+		return showLLDP(true)
 	case what == "metrics" && len(rest) <= 1:
 		return showMetrics(strings.Join(rest, ""))
 	case what == "whoami" && len(rest) == 0:
@@ -1073,11 +1081,10 @@ func showInterfaces() error {
 	}
 	json.Unmarshal(out, &states)
 	if len(states) == 0 {
-		return nil
+		return showBonds()
 	}
 	fmt.Println("\nconfigured addresses (config):")
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	defer tw.Flush()
 	fmt.Fprintln(tw, "  INTERFACE\tADDRESS\tSTATE")
 	for _, s := range states {
 		st := "applied"
@@ -1090,7 +1097,8 @@ func showInterfaces() error {
 		}
 		fmt.Fprintf(tw, "  %s\t%s\t%s\n", s.Name, addr, st)
 	}
-	return nil
+	tw.Flush()
+	return showBonds()
 }
 
 var ifaceNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)

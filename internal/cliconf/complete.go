@@ -72,7 +72,8 @@ var showWhat = []Candidate{
 	{"revisions", "commit history"},
 	{"revision", "the config of one revision"},
 	{"tags", "tag registrations"},
-	{"interfaces", "interface addresses"},
+	{"interfaces", "interface addresses, bonds and their members"},
+	{"lldp", "LLDP: state, or the neighbours it has heard (show lldp neighbors)"},
 	{"arp", "ARP table (IPv4 neighbours)"},
 	{"routes", "static routes and routing tables"},
 	{"vrf", "VRFs, their tables and interfaces"},
@@ -165,6 +166,8 @@ func OperationalCandidates(words []string) []Candidate {
 		return []Candidate{{"<N>", "how many entries (default 50)"}, {"<text>", "only entries containing this"}, {"columns", "choose the columns: columns decision,server_name,src"}, {"where", "filter: where decision = learned and src = 10.10.1.50"}}
 	case words[0] == "show" && len(words) == 2 && words[1] == "decryption":
 		return []Candidate{{"ca", "the CA's certificate, to install on clients"}, {"learned", "servers passed through because clients rejected the firewall's certificate"}}
+	case words[0] == "show" && len(words) == 2 && words[1] == "lldp":
+		return []Candidate{{"neighbors", "what LLDP has heard on each interface"}}
 	case words[0] == "show" && len(words) == 2 && words[1] == "statistics":
 		return []Candidate{{"1h", "the last hour (default)"}, {"24h", "the last day"}, {"7d", "the last week"}}
 	case words[0] == "request" && len(words) == 1:

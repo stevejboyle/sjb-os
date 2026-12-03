@@ -37,7 +37,9 @@ type Snapshot struct {
 	GeoIP      *GeoIP       `json:"geoip,omitempty"`
 	LogServers []LogServer  `json:"log_servers"`
 	Tags       []TagCount   `json:"tags"`
-	Threats    []ThreatStat `json:"threats"` // IPS matches by severity (same data as IPS.Matches, as rows)
+	Bonds      []Bond       `json:"bonds,omitempty"`
+	LLDP       *LLDP        `json:"lldp,omitempty"` // nil: LLDP off or not polled yet
+	Threats    []ThreatStat `json:"threats"`        // IPS matches by severity (same data as IPS.Matches, as rows)
 
 	// Sections says how fresh each independently collected part is (see
 	// SectionStatus); a part that was never collected holds no values.
@@ -156,6 +158,25 @@ type Service struct {
 }
 
 // Interface is one interface's counters (from /sys/class/net).
+// Bond is an active-backup bond's members.
+type Bond struct {
+	Name    string       `json:"name"`
+	Members []BondMember `json:"members"`
+}
+
+// BondMember is one member's link state.
+type BondMember struct {
+	Name     string `json:"name"`
+	Up       bool   `json:"up"`
+	Active   bool   `json:"active"`
+	Failures uint64 `json:"link_failures"`
+}
+
+// LLDP is the neighbours heard per port at the last poll.
+type LLDP struct {
+	Neighbors map[string]int `json:"neighbors"`
+}
+
 type Interface struct {
 	Name      string `json:"name"`
 	Zone      string `json:"zone"` // "" for mgmt and trunks

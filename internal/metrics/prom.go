@@ -189,6 +189,35 @@ func WritePrometheus(out io.Writer, s Snapshot) error {
 		}
 	}
 
+	if len(s.Bonds) > 0 {
+		p.family("sjbos_bond_member_up", "gauge", "1 when the bond member's link is up (the bond's link check).")
+		for _, b := range s.Bonds {
+			for _, m := range b.Members {
+				p.sample("sjbos_bond_member_up", b2f(m.Up), "bond", b.Name, "member", m.Name)
+			}
+		}
+		p.family("sjbos_bond_member_active", "gauge", "1 for the member carrying the bond's traffic (active-backup).")
+		for _, b := range s.Bonds {
+			for _, m := range b.Members {
+				p.sample("sjbos_bond_member_active", b2f(m.Active), "bond", b.Name, "member", m.Name)
+			}
+		}
+		p.family("sjbos_bond_failovers_total", "counter", "Link failures of the bond's members since they joined it (a failure of the active member moves the traffic to another).")
+		for _, b := range s.Bonds {
+			var n uint64
+			for _, m := range b.Members {
+				n += m.Failures
+			}
+			p.sample("sjbos_bond_failovers_total", float64(n), "bond", b.Name)
+		}
+	}
+	if s.LLDP != nil {
+		p.family("sjbos_lldp_neighbors", "gauge", "LLDP neighbours heard on the interface (last 30 s poll).")
+		for _, k := range sortedKeys(s.LLDP.Neighbors) {
+			p.sample("sjbos_lldp_neighbors", float64(s.LLDP.Neighbors[k]), "interface", k)
+		}
+	}
+
 	p.one("sjbos_sessions", "gauge", "Tracked connections.", float64(s.Sessions.Count))
 	p.one("sjbos_sessions_max", "gauge", "Connection tracking limit.", float64(s.Sessions.Max))
 

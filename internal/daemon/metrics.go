@@ -326,6 +326,18 @@ func (d *Daemon) collect() metrics.Snapshot {
 		}
 	}
 
+	// Bonds (sysfs) and LLDP (the last poll): neither needs d.mu.
+	for _, b := range bondStates(cfg, d.sysRootOr()) {
+		mb := metrics.Bond{Name: b.Name, Members: []metrics.BondMember{}}
+		for _, m := range b.Members {
+			mb.Members = append(mb.Members, metrics.BondMember{Name: m.Name, Up: m.Link == "up", Active: m.Active, Failures: uint64(m.Failures)})
+		}
+		s.Bonds = append(s.Bonds, mb)
+	}
+	if c := d.lldpNeighborCounts(); c != nil {
+		s.LLDP = &metrics.LLDP{Neighbors: c}
+	}
+
 	// Rules: on a failed read, the last known counters (stale), never
 	// zeros.
 	rules, rerr := d.ruleCounters(cfg)

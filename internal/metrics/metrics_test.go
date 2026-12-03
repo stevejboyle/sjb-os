@@ -298,3 +298,29 @@ func TestPrometheusGeoIP(t *testing.T) {
 		}
 	}
 }
+
+func TestPrometheusBondsAndLLDP(t *testing.T) {
+	s := sample()
+	var buf bytes.Buffer
+	WritePrometheus(&buf, s)
+	if strings.Contains(buf.String(), "sjbos_bond_") || strings.Contains(buf.String(), "sjbos_lldp_") {
+		t.Fatal("bond or LLDP metrics with neither configured")
+	}
+	s.Bonds = []Bond{{Name: "lag1", Members: []BondMember{{Name: "nic3", Up: false, Failures: 2}, {Name: "nic4", Up: true, Active: true, Failures: 1}}}}
+	s.LLDP = &LLDP{Neighbors: map[string]int{"nic3": 0, "inside": 1}}
+	buf.Reset()
+	WritePrometheus(&buf, s)
+	checkFormat(t, buf.String())
+	for _, want := range []string{
+		`sjbos_bond_member_up{bond="lag1",member="nic3"} 0` + "\n",
+		`sjbos_bond_member_up{bond="lag1",member="nic4"} 1` + "\n",
+		`sjbos_bond_member_active{bond="lag1",member="nic4"} 1` + "\n",
+		`sjbos_bond_failovers_total{bond="lag1"} 3` + "\n",
+		`sjbos_lldp_neighbors{interface="inside"} 1` + "\n",
+		`sjbos_lldp_neighbors{interface="nic3"} 0` + "\n",
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
