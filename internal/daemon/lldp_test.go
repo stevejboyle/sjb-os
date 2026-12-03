@@ -32,7 +32,7 @@ func (f *fakeLLDPD) Neighbors() ([]lldp.Neighbor, error) {
 	return append([]lldp.Neighbor{}, f.neighbors...), nil
 }
 func (f *fakeLLDPD) set(fn func(f *fakeLLDPD)) { f.mu.Lock(); defer f.mu.Unlock(); fn(f) }
-func (f *fakeLLDPD) count() int              { f.mu.Lock(); defer f.mu.Unlock(); return len(f.applied) }
+func (f *fakeLLDPD) count() int                { f.mu.Lock(); defer f.mu.Unlock(); return len(f.applied) }
 func (f *fakeLLDPD) last() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
