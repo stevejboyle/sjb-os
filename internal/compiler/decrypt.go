@@ -35,6 +35,12 @@ const (
 	// copies the SYN's mark: net.ipv4.tcp_fwmark_accept). Policy routing
 	// (fwmark DecryptMark) delivers marked packets locally.
 	DecryptMark      = 0x40000000
+	// LoopResetMark marks the resets the firewall sends for a loop leg a
+	// rule rejects (they carry the loop's conntrack zone). Policy routing
+	// (fwmark LoopResetMark, sjb-decrypt-net) sends them back into the
+	// loop's client half, to tlsd's socket for the leg, instead of to the
+	// client's real address: tlsd learns at once and resets the client.
+	LoopResetMark    = 0x20000000
 	DecryptRuleMask  = 0x000000ff
 	DecryptZoneShift = 8
 	DecryptZoneMask  = 0x00003f00
@@ -123,6 +129,11 @@ func (c *compiler) decrypt(b *strings.Builder) error {
 	b.WriteString("\n\tchain decrypt_zone {\n")
 	b.WriteString("\t\ttype filter hook prerouting priority raw; policy accept;\n")
 	fmt.Fprintf(b, "\t\tiifname { %q, %q } ct zone set %d comment \"decryption loop\"\n", LoopClientIf, LoopServerIf, LoopCTZone)
+	b.WriteString("\t}\n")
+
+	b.WriteString("\n\tchain decrypt_reset {\n")
+	b.WriteString("\t\ttype route hook output priority mangle; policy accept;\n")
+	fmt.Fprintf(b, "\t\tct zone %d tcp flags & rst == rst meta mark set meta mark or 0x%x comment \"a reject's reset for a loop leg goes back round the loop\"\n", LoopCTZone, LoopResetMark)
 	b.WriteString("\t}\n")
 
 	b.WriteString("\n\tchain decrypt {\n")

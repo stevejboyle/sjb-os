@@ -14,6 +14,7 @@ set -euo pipefail
 NSC=sjbd-c   # loop entry: tlsd's client half
 NSS=sjbd-s   # loop exit: tlsd's server half
 MARK=0x40000000 # compiler.DecryptMark
+RSTMARK=0x20000000 # compiler.LoopResetMark
 LOOP_PORT=15081 # tlsd -loop-port
 log() { echo "sjb-decrypt-net: $*"; }
 
@@ -59,6 +60,9 @@ up() {
 	rule pref 51 fwmark $MARK/$MARK lookup 197
 	rule pref 52 iif sjbd-c lookup 198
 	rule pref 53 iif sjbd-s lookup 199
+	# A rule's reset for a loop leg goes back into the client half, to
+	# tlsd's socket for that leg (the compiler marks it).
+	rule pref 54 fwmark $RSTMARK/$RSTMARK lookup 199
 	ip route replace local 0.0.0.0/0 dev lo table 197
 	ip route replace default via 169.254.77.6 dev sjbd-s table 198
 	ip route replace default via 169.254.77.2 dev sjbd-c table 199
@@ -97,7 +101,7 @@ NFT
 }
 
 down() {
-	for p in 50 51 52 53; do ip rule del pref $p 2>/dev/null || true; done
+	for p in 50 51 52 53 54; do ip rule del pref $p 2>/dev/null || true; done
 	ip route flush table 197 2>/dev/null || true
 	ip route flush table 198 2>/dev/null || true
 	ip route flush table 199 2>/dev/null || true

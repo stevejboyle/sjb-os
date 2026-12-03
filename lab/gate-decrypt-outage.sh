@@ -153,11 +153,10 @@ done
 SH
 
 # A reset rule with tlsd in the path: tlsd accepts the connection, the rule
-# rejects tlsd's leg round the loop, and the kernel's reset for that leg is
-# routed to the client's real address (the loop keeps it), where it doesn't
-# match the client's connection. tlsd waits out its loop timeout (5 s), then
-# resets the client: refused, never answered, but not at once. Pinned here
-# so a change to it is seen (documented in the guide).
+# rejects tlsd's leg round the loop, and the reset for that leg goes back
+# into the loop (0.9.19-r02; before, it went to the client's real address
+# and tlsd waited out its 5 s loop timeout). tlsd resets the client at once:
+# refused, never answered.
 probe() { ip netns exec ngfw-users python3 -c '
 import socket, ssl, sys, time
 ctx = ssl.create_default_context(cafile=sys.argv[1]); t = time.time()
@@ -167,8 +166,8 @@ try:
 except ConnectionRefusedError: print("refused", round(time.time() - t, 2))
 except Exception as e: print(type(e).__name__, round(time.time() - t, 2))' "$WORK/both-cas.crt"; }
 dp=$(probe)
-[[ $dp == ConnectionResetError\ * ]] && le "${dp#* }" 6.5 && ! le "${dp#* }" 3.9 &&
-	pass "deny rule with tlsd in the path: the client is reset after ${dp#* } s (tlsd's loop timeout), never answered" || fail "deny rule through tlsd: $dp (want ConnectionResetError after 4-6.5 s)"
+[[ $dp == ConnectionResetError\ * ]] && le "${dp#* }" 1.5 &&
+	pass "reset rule with tlsd in the path: the client is reset after ${dp#* } s, never answered" || fail "reset rule through tlsd: $dp (want ConnectionResetError within 1.5 s)"
 
 out=$(curl -s --unix-socket "$SOCK" -d '{"name":"gate-outage","scopes":["metrics:read"]}' http://ngfwd/v1/api-keys)
 python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])' <<<"$out" >"$WORK/mkey" 2>/dev/null || fail "outage: no metrics key: $out"

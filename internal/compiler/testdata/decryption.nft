@@ -58,6 +58,11 @@ table inet ngfw {
 		iifname { "sjbd-c", "sjbd-s" } ct zone set 65520 comment "decryption loop"
 	}
 
+	chain decrypt_reset {
+		type route hook output priority mangle; policy accept;
+		ct zone 65520 tcp flags & rst == rst meta mark set meta mark or 0x20000000 comment "a reject's reset for a loop leg goes back round the loop"
+	}
+
 	chain decrypt {
 		type filter hook prerouting priority dstnat + 10; policy accept;
 		iifname { "sjbd-c", "sjbd-s" } accept
