@@ -264,7 +264,8 @@ on Steve's own ESXi lab):
   per-rule hits, NAT, the IPS, decryption, log forwarding, system health)
   behind an API key, and a read-only SNMP agent (v3, v2c from listed
   managers) with SJB-OS's own MIB and traps for link, service, IPS engine
-  and commit failures.
+  and commit failures. From 0.9.19-r01 the MIB sits under SJB Consulting's
+  IANA Private Enterprise Number, 67878 (1.3.6.1.4.1.67878.1).
 - Config backup and restore (0.9.11-r01), optionally with users, roles and
   tag API keys (then always encrypted); restores go through the candidate
   and a normal commit.

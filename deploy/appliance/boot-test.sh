@@ -1194,11 +1194,11 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 		g=$(snmpget "${V3[@]}" "$AG" .1.3.6.1.2.1.1.6.0 .1.3.6.1.2.1.1.5.0 2>&1)
 		w=$(snmpwalk "${V3[@]}" "$AG" .1.3.6.1.2.1.2.2.1.2 2>&1)
 		[[ $g == *'"boot-test"'* && $w == *mgmt* && $w == *inside* ]] && pass "snmpget/snmpwalk v3 authPriv from the mgmt side: sysLocation, IF-MIB interfaces" || fail "snmp v3: $g / ${w:0:300}"
-		for _ in $(seq 20); do [[ $(snmpget "${V3[@]}" -Oqv "$AG" .1.3.6.1.4.1.8072.9999.9999.7.1.1.0 2>/dev/null) == *0.9.* ]] && break; sleep 1; done
-		sw=$(snmpwalk "${V3[@]}" "$AG" .1.3.6.1.4.1.8072.9999.9999.7 2>&1)
-		[[ $sw == *'"ips-test"'* && $sw == *'"suricata"'* && $sw =~ \.7\.1\.4\.0\ =\ INTEGER:\ 1 ]] && pass "SJB-OS-MIB: rules, services, ngfwd up (pass_persist from the snapshot)" || fail "sjb-os-mib: ${sw:0:400}"
-		[[ $sw =~ \.7\.1\.6\.0\ =\ INTEGER:\ 0 && $sw =~ \.7\.1\.7\.0\ =\ INTEGER:\ [13] && $sw =~ \.7\.1\.8\.0\ =\ Gauge32:\ 0 ]] &&
-			pass "SJB-OS-MIB: no reboot required, OS packages $want_os, none pending" || fail "sjb-os-mib OS: $(grep -E '\.7\.1\.[678]\.0' <<<"$sw")"
+		for _ in $(seq 20); do [[ $(snmpget "${V3[@]}" -Oqv "$AG" .1.3.6.1.4.1.67878.1.1.1.0 2>/dev/null) == *0.9.* ]] && break; sleep 1; done
+		sw=$(snmpwalk "${V3[@]}" "$AG" .1.3.6.1.4.1.67878.1 2>&1)
+		[[ $sw == *'"ips-test"'* && $sw == *'"suricata"'* && $sw =~ 67878\.1\.1\.4\.0\ =\ INTEGER:\ 1 ]] && pass "SJB-OS-MIB: rules, services, ngfwd up (pass_persist from the snapshot)" || fail "sjb-os-mib: ${sw:0:400}"
+		[[ $sw =~ 67878\.1\.1\.6\.0\ =\ INTEGER:\ 0 && $sw =~ 67878\.1\.1\.7\.0\ =\ INTEGER:\ [13] && $sw =~ 67878\.1\.1\.8\.0\ =\ Gauge32:\ 0 ]] &&
+			pass "SJB-OS-MIB: no reboot required, OS packages $want_os, none pending" || fail "sjb-os-mib OS: $(grep -E '67878\.1\.1\.[678]\.0' <<<"$sw")"
 		v2=$(snmpget -v2c -c "$COMM" -t 3 -r 1 -On "$AG" .1.3.6.1.2.1.1.5.0 2>&1)
 		v2bad=$(snmpget -v2c -c wrong-community -t 2 -r 0 -On "$AG" .1.3.6.1.2.1.1.5.0 2>&1)
 		[[ $v2 == *STRING* && $v2bad == *Timeout* ]] && pass "v2c: the community works from the listed manager; a wrong one gets no answer" || fail "v2c: $v2 / $v2bad"
@@ -1245,7 +1245,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 		[[ $v3lvl != *STRING* && $v3none != *STRING* && $v3priv != *STRING* ]] &&
 			pass "SNMPv3 refused at authNoPriv and noAuthNoPriv, and with a wrong privacy passphrase" || fail "v3 levels: $v3lvl / $v3none / $v3priv"
 		# Collection health is exported (H-02).
-		cs=$(snmpwalk "${V3[@]}" "$AG" .1.3.6.1.4.1.8072.9999.9999.7.15.1.3 2>&1)
+		cs=$(snmpwalk "${V3[@]}" "$AG" .1.3.6.1.4.1.67878.1.15.1.3 2>&1)
 		scrape "$pk" >/dev/null
 		[[ $cs == *"INTEGER: 1"* && $(grep -c '^sjbos_collection_state{section="config",state="current"} 1' "$WORK/metrics.txt") == 1 ]] &&
 			pass "collection health: sjbCollectionTable and sjbos_collection_state report current sections" || fail "collection health: ${cs:0:200}"

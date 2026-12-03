@@ -1750,9 +1750,16 @@ config, sessions, IPS, decryption and App Identification, and has tables of
 services, security rules, NAT entries, log servers and IPS matches by
 severity. Its file is `/usr/share/sjb-os/mibs/SJB-OS-MIB.txt` on the
 appliance (also in the repository). Its subtree is
-`1.3.6.1.4.1.8072.9999.9999.7`, under net-snmp's experimental arc, until
-SJB Consulting has an enterprise number. The values are at most 15
-seconds old.
+`1.3.6.1.4.1.67878.1`, under SJB Consulting's IANA Private Enterprise
+Number (67878). The values are at most 15 seconds old.
+
+**From 0.9.19-r01 the subtree moved.** Before, it was
+`1.3.6.1.4.1.8072.9999.9999.7`, under net-snmp's experimental arc. The
+objects under it, their numbers and the traps are the same; only the
+prefix changed. When upgrading, point pollers, saved OIDs and trap
+filters at `1.3.6.1.4.1.67878.1`, and load the new MIB file. The old
+prefix answers nothing after the upgrade (and again after a rollback to
+an older version, the new one doesn't).
 
 Secrets never go in the config, which is kept in revisions, diffs and
 backups of the config alone. v3 users and v2c communities are
@@ -1796,7 +1803,7 @@ snmp_trap_receivers:
 Poll it from a manager on the management network, for example:
 
 ```
-snmpwalk -v3 -u nms -l authPriv -a SHA-256 -A '<auth>' -x AES -X '<priv>' 192.168.1.1 1.3.6.1.4.1.8072.9999.9999.7
+snmpwalk -v3 -u nms -l authPriv -a SHA-256 -A '<auth>' -x AES -X '<priv>' 192.168.1.1 1.3.6.1.4.1.67878.1
 ```
 
 **Traps** go to every trap receiver: v2c traps, v3 traps, or v3 informs,

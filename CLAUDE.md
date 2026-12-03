@@ -523,8 +523,10 @@ the config names them and a commit naming a missing one is refused. Each
 start strips `usmUser` lines from /var/lib/snmp/snmpd.conf: stored users
 clash with changed passphrases. snmpd's internal queries (traps) use user
 sjb-internal at authNoPriv (net-snmp's iquery can't encrypt) with a random
-passphrase; scalar monitors need `-I`. SJB-OS-MIB is under
-1.3.6.1.4.1.8072.9999.9999.7 (net-snmp's playpen) until there is a PEN.
+passphrase; scalar monitors need `-I`. SJB-OS-MIB is sjbOS,
+1.3.6.1.4.1.67878.1: 67878 is SJB Consulting's IANA PEN (0.9.19-r01; it was
+under net-snmp's playpen, .8072.9999.9999.7, before). snmp.Base and the MIB
+file must agree.
 Checked against Debian 13's net-snmp 5.9.4 in Docker. IPv4 only, and IPv6 is out of scope until Steve says otherwise. In real
 use on ESXi; boot-test.sh in QEMU is the pre-release check for version
 bumps (revision builds run the relevant tests only).

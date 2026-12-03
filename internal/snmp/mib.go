@@ -13,10 +13,10 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/metrics"
 )
 
-// Base is SJB-OS's subtree (SJB-OS-MIB). It sits under net-snmp's
-// experimental arc until SJB Consulting has an IANA Private Enterprise
-// Number; moving it is this constant and the MIB file.
-const Base = ".1.3.6.1.4.1.8072.9999.9999.7"
+// Base is SJB-OS's subtree (SJB-OS-MIB): sjbOS, 1 under SJB Consulting's
+// IANA Private Enterprise Number 67878 (0.9.19-r01; before, it sat under
+// net-snmp's experimental arc, .1.3.6.1.4.1.8072.9999.9999.7).
+const Base = ".1.3.6.1.4.1.67878.1"
 
 // Object identifiers in SJB-OS-MIB (relative to Base).
 const (

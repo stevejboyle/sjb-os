@@ -1,28 +1,31 @@
 SJB-OS-MIB DEFINITIONS ::= BEGIN
 
--- SJB-OS's own objects, served read-only by the appliance's SNMP agent.
--- Experimental: the module sits under net-snmp's experimental arc
--- (netSnmpPlaypen) until SJB Consulting has a Private Enterprise Number.
+-- SJB-OS's own objects, served read-only by the appliance's SNMP agent,
+-- under SJB Consulting's IANA Private Enterprise Number, 67878.
 -- Values come from ngfwd's monitoring snapshot (every 15 seconds).
 
 IMPORTS
-    MODULE-IDENTITY, OBJECT-TYPE, Integer32, Gauge32, Counter64, TimeTicks
+    MODULE-IDENTITY, OBJECT-TYPE, Integer32, Gauge32, Counter64, TimeTicks,
+    enterprises
         FROM SNMPv2-SMI
     TruthValue, DisplayString
         FROM SNMPv2-TC
     MODULE-COMPLIANCE, OBJECT-GROUP
-        FROM SNMPv2-CONF
-    netSnmpPlaypen
-        FROM NET-SNMP-MIB;
+        FROM SNMPv2-CONF;
 
 sjbOS MODULE-IDENTITY
-    LAST-UPDATED "202611261200Z"
+    LAST-UPDATED "202612020000Z"
     ORGANIZATION "SJB Consulting"
     CONTACT-INFO "https://github.com/stevejboyle/sjb-os"
     DESCRIPTION
         "SJB-OS, an experimental firewall appliance for isolated lab
         use: services, configuration, sessions, security rules, NAT,
         the IPS, TLS decryption and log forwarding."
+    REVISION "202612020000Z"
+    DESCRIPTION "Moved to SJB Consulting's IANA Private Enterprise
+        Number: sjbOS is now 1.3.6.1.4.1.67878.1 (SJB-OS 0.9.19-r01).
+        It was 1.3.6.1.4.1.8072.9999.9999.7, under net-snmp's
+        experimental arc; the objects below it are unchanged."
     REVISION "202611261200Z"
     DESCRIPTION "sjbRebootRequired, sjbOsPackagesState and
         sjbOsPackagesPending (0.9.14)."
@@ -30,10 +33,13 @@ sjbOS MODULE-IDENTITY
     DESCRIPTION "sjbCollectionTable; faults are raised on fresh readings only (0.9.13-r03)."
     REVISION "202611250000Z"
     DESCRIPTION "First version (SJB-OS 0.9.13)."
-    ::= { netSnmpPlaypen 7 }
+    ::= { sjbConsulting 1 }
 
--- netSnmpPlaypen is 1.3.6.1.4.1.8072.9999.9999; sjbOS is
--- 1.3.6.1.4.1.8072.9999.9999.7.
+-- SJB Consulting's IANA Private Enterprise Number.
+sjbConsulting OBJECT IDENTIFIER ::= { enterprises 67878 }
+
+-- sjbOS is 1.3.6.1.4.1.67878.1 (67878 is SJB Consulting's Private
+-- Enterprise Number; other numbers under it are for SJB's other uses).
 
 sjbSystem      OBJECT IDENTIFIER ::= { sjbOS 1 }
 sjbConfig      OBJECT IDENTIFIER ::= { sjbOS 2 }

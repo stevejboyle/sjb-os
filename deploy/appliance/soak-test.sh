@@ -178,7 +178,7 @@ except Exception as e: print('fail', e)\"")
 	cur=$(grep -c 'sjbos_collection_state{section="[a-z]*",state="current"} 1' "$WORK/m.txt")
 	[[ $code == 200 ]] || bad "round $round: scrape returned $code"
 	s0=$(now_ms)
-	up=$(snmpget "${V3[@]}" "127.0.0.1:$SNMP_PORT" .1.3.6.1.4.1.8072.9999.9999.7.1.4.0 2>&1)
+	up=$(snmpget "${V3[@]}" "127.0.0.1:$SNMP_PORT" .1.3.6.1.4.1.67878.1.1.4.0 2>&1)
 	snmp_ms=$(($(now_ms) - s0))
 	[[ $up == *"INTEGER: 1"* ]] || bad "round $round: SNMP poll: $up"
 	# Throughput and latency, with monitoring load every other round.
