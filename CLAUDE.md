@@ -343,6 +343,9 @@ records `+local-changes` in its source manifest.
   upgrade.ErrLowMemory (409) below MinFreeMemory (MemAvailable + SwapFree);
   rollbacks don't check. fwctl apply prints "install memory: N MB" (the
   boot test checks it).
+- Rollbacks keep the IPS (0.9.19-r02): sjb-migrate undo stops sjb-ips only
+  for targets before IPS_KEEP_VERSION (0.9.12-r02), from which an ngfwd that
+  starts with Suricata running rebuilds the rules and reloads them live.
 - Swap (0.9.17-r03): sjb-migrate makes /var/swap (1 GB, with 4 GB of disk
   free) and enables var-swap.swap; 91-sjb-swap.conf sets swappiness 10;
   undo below SWAP_VERSION turns it off and removes it.
@@ -362,9 +365,11 @@ records `+local-changes` in its source manifest.
 - TLS outage behaviour is measured by lab/gate-decrypt-outage.sh (sourced by
   the decrypt gate): bypass is immediate (tproxy finds no socket), the 2 s
   health check only updates decrypt_ready and the status. A reset rule with
-  tlsd in the path resets the client after loopTimeout (5 s): the kernel's
-  reset for the loop leg is routed to the client's real address. Fixing that
-  needs the loop's reject routed back into sjbd-c (not done yet).
+  tlsd in the path resets the client at once (0.9.19-r02): chain
+  decrypt_reset (route, output) marks a reject's reset in the loop's ct zone
+  with LoopResetMark (0x20000000) and sjb-decrypt-net routes that mark
+  (ip rule pref 54, table 199) back into sjbd-c, to tlsd's socket for the
+  leg; a deny (drop) still costs loopTimeout (5 s).
 - Loop legs reuse the client's address and port, so the loop namespaces run
   with net.ipv4.tcp_tw_reuse=1 (sjb-decrypt-net): a client reusing a port
   within a minute otherwise meets the earlier leg's TIME_WAIT (EADDRNOTAVAIL,

@@ -247,6 +247,12 @@ on Steve's own ESXi lab):
   responses and holds every soak chunk to the same verdict. 0.9.18-r04: a
   failed tlsd is no longer taken for decryption off, and an HTTP error no
   longer counts as an IPS block.
+- Policy commits keep connections (0.9.19-r02): a commit that changes the
+  policy marks every connection for a recheck instead of clearing
+  connection tracking, so connections the new rules still allow carry on
+  (with their NAT, decrypted ones too) and denied ones stop on the client's
+  next packet. Also: a reset rule resets decrypted traffic at once, the IPS
+  keeps inspecting through a rollback, and smaller fixes.
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).

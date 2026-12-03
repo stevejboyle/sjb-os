@@ -1450,8 +1450,10 @@ what happens to QUIC. For an imported CA, pass its certificate with `-C`.
 - **Deny rules with tlsd in the path:** a connection a `deny` or `reset`
   rule blocks never reaches the server. With decryption (or observe) on,
   tlsd accepts the client's connection first and learns that the rules
-  refuse it when its own leg through the firewall goes unanswered: the
-  client is reset after about 5 s rather than at once.
+  refuse it from its own leg through the firewall. A `reset` rule's reset
+  for that leg goes back to tlsd, which resets the client at once (before
+  0.9.19-r02 it took about 5 s). A `deny` rule drops silently, so tlsd
+  resets the client after its 5 s wait for the leg.
 - **Off:** `set system decryption off` stops tlsd and removes it from the
   path. `set system decryption-builtin-exclusions off` stops using the
   built-in list (not recommended).
@@ -1763,6 +1765,10 @@ filters at `1.3.6.1.4.1.67878.1`, and load the new MIB file. The old
 prefix answers nothing after the upgrade (and again after a rollback to
 an older version, the new one doesn't).
 
+From 0.9.19-r02 the tables' index columns (`sjbServiceIndex` and the like)
+are not served: they are not-accessible, as SMIv2 wants, and each row's
+number is in its OIDs. The other columns keep their numbers.
+
 Secrets never go in the config, which is kept in revisions, diffs and
 backups of the config alone. v3 users and v2c communities are
 *credentials*:
@@ -2050,10 +2056,13 @@ TLS decryption: tlsd restarted on the installed version (process 4211); connecti
   tlsd is the one stopped (installing 0.9.18-r03 over it), its closing
   connections hold a few clients' addresses for up to about a minute, and
   those clients' next connections from the same port are reset.
-- **A rollback stops the IPS and tlsd** before the older files go back, and
-  the restored version starts them again. Until Suricata has loaded its
-  signatures (`show ips` says INSPECTING), traffic its rules cover passes
-  uninspected.
+- **A rollback stops tlsd** before the older files go back, and the
+  restored version starts it again. **The IPS keeps running** (from
+  0.9.19-r02, into 0.9.12-r02 or later): the restored version has Suricata
+  reload its rules live, so inspection carries on. A rollback to an older
+  version stops the IPS too, and traffic its rules cover passes uninspected
+  until Suricata has loaded its signatures again (`show ips` says
+  INSPECTING).
 
 Also, whenever ngfwd starts with decryption on, it checks the running
 tlsd's binary against the installed one and restarts a tlsd an upgrade
