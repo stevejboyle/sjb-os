@@ -393,3 +393,37 @@ func TestIPSExceptionInConfigureMode(t *testing.T) {
 		t.Fatalf("action completion: %q", got)
 	}
 }
+
+func TestBondAndLLDPInConfigureMode(t *testing.T) {
+	m := lab(t)
+	run(t, m,
+		"set bond lag1 members [ nic3 nic4 ] primary nic3",
+		"set interface lag1 zone "+firstZone(t, m)+" address 10.40.0.1/24",
+		"set lldp enabled on",
+		"set lldp mode rx-only",
+		"set lldp interfaces [ lag1 ]",
+	)
+	valid(t, m)
+	c, _ := m.Config()
+	if len(c.Bonds) != 1 || c.Bonds[0].ModeOf() != "active-backup" || len(c.Bonds[0].Members) != 2 || c.Bonds[0].Primary != "nic3" {
+		t.Fatalf("bonds: %+v", c.Bonds)
+	}
+	if !c.LLDP.On() || c.LLDP.ModeOf() != "rx-only" || strings.Join(c.LLDPPorts(), " ") != "nic3 nic4" {
+		t.Fatalf("lldp: %+v, ports %v", c.LLDP, c.LLDPPorts())
+	}
+	if err := m.Set(strings.Fields("set bond lag1 mode 802.3ad")[1:]); err == nil {
+		t.Fatal("mode 802.3ad accepted")
+	}
+	if err := m.Set(strings.Fields("set lldp mode loud")[1:]); err == nil {
+		t.Fatal("lldp mode loud accepted")
+	}
+}
+
+func firstZone(t *testing.T, m *Model) string {
+	t.Helper()
+	c, err := m.Config()
+	if err != nil || len(c.Zones) == 0 {
+		t.Fatalf("no zones: %v", err)
+	}
+	return c.Zones[0].Name
+}

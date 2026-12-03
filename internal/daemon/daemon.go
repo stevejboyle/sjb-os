@@ -80,6 +80,7 @@ type Daemon struct {
 	netdev      netdev.Syncer
 	wantNet     netdev.Want
 	netStates   []netdev.State
+	sysRoot     string // sysfs ("" = /sys)
 	router      routes.Syncer
 	wantRoutes  []routes.Route // static routes of the running config
 	routeStates []routes.State // result of the last sync
@@ -196,11 +197,16 @@ func wantedRoutes(cfg *config.Config) []routes.Route {
 
 // wantedNICs returns the addresses the config sets on physical NICs other
 // than the management interface (whose address stays with the deployment);
-// a trunk gets nicaddr.TrunkOnly (no address).
+// a trunk gets nicaddr.TrunkOnly (no address). Bonds are netdev's, like
+// VLANs.
 func wantedNICs(cfg *config.Config) map[string]string {
 	out := map[string]string{}
+	bonds := map[string]bool{}
+	for _, b := range cfg.Bonds {
+		bonds[b.Name] = true
+	}
 	for _, in := range cfg.Interfaces {
-		if _, _, vlan := config.ParseVLAN(in.Name); vlan || in.Name == cfg.System.MgmtInterface {
+		if _, _, vlan := config.ParseVLAN(in.Name); vlan || in.Name == cfg.System.MgmtInterface || bonds[in.Name] {
 			continue
 		}
 		switch {
@@ -259,12 +265,20 @@ func (d *Daemon) Neighbors() ([]netdev.Neighbor, error) {
 	return r.Neighbors()
 }
 
-// wantedNet turns the config's VRFs and VLAN subinterfaces into devices.
+// wantedNet turns the config's VRFs, bonds and VLAN subinterfaces into
+// devices.
 func wantedNet(cfg *config.Config) netdev.Want {
 	var w netdev.Want
 	tables := cfg.VRFTables()
 	for _, v := range cfg.VRFs {
 		w.VRFs = append(w.VRFs, netdev.VRF{Dev: config.VRFDevice(v.Name), Table: tables[v.Name]})
+	}
+	addr := map[string]string{}
+	for _, in := range cfg.Interfaces {
+		addr[in.Name] = in.Address
+	}
+	for _, b := range cfg.Bonds {
+		w.Bonds = append(w.Bonds, netdev.Bond{Name: b.Name, Mode: b.ModeOf(), Members: slices.Clone(b.Members), Primary: b.Primary, Addr: addr[b.Name]})
 	}
 	for _, in := range cfg.Interfaces {
 		parent, id, ok := config.ParseVLAN(in.Name)
@@ -308,7 +322,7 @@ func (d *Daemon) syncNetLocked(mode nicaddr.Mode) []string {
 	}
 	states, err := d.netdev.Sync(d.wantNet)
 	if err != nil {
-		return append(warn, fmt.Sprintf("VRFs and VLANs not synced: %v (ngfwd keeps trying)", err))
+		return append(warn, fmt.Sprintf("VRFs, bonds and VLANs not synced: %v (ngfwd keeps trying)", err))
 	}
 	for _, s := range states {
 		if !s.OK {
@@ -319,11 +333,36 @@ func (d *Daemon) syncNetLocked(mode nicaddr.Mode) []string {
 	return warn
 }
 
-// NetDevices reports the wanted VRF devices and VLAN subinterfaces.
+// NetDevices reports the wanted VRF devices, bonds and VLAN subinterfaces.
 func (d *Daemon) NetDevices() []netdev.State {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.netStates)
+}
+
+// SetSysRoot sets where sysfs is (tests). Call before Start.
+func (d *Daemon) SetSysRoot(dir string) { d.sysRoot = dir }
+
+// Bonds reports each configured bond's live state: its active member and
+// each member's link. It reads sysfs without holding d.mu.
+func (d *Daemon) Bonds() []netdev.BondStatus {
+	d.mu.Lock()
+	want, root := slices.Clone(d.wantNet.Bonds), d.sysRoot
+	d.mu.Unlock()
+	if root == "" {
+		root = "/sys"
+	}
+	out := []netdev.BondStatus{}
+	for _, b := range want {
+		st := netdev.ReadBond(root, b.Name)
+		for _, m := range b.Members {
+			if !slices.ContainsFunc(st.Members, func(x netdev.BondMember) bool { return x.Name == m }) {
+				st.Members = append(st.Members, netdev.BondMember{Name: m, Link: "not in the bond"})
+			}
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
 // SetFRR sets how routing protocols are applied. Call before Start.

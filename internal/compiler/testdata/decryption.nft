@@ -49,6 +49,7 @@ table inet ngfw {
 		iifname { "inside", "outside" } meta l4proto icmp accept
 		meta mark and 0x40000000 != 0 meta l4proto tcp accept comment "decryption"
 		iifname { "inside", "outside" } counter drop comment "zone-to-firewall"
+		iifname "nic*" counter drop comment "extra NIC: bond members only"
 	}
 
 	set decrypt_ready {

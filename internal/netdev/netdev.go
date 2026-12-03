@@ -1,8 +1,11 @@
-// Package netdev keeps the kernel's VRF devices and VLAN subinterfaces in
-// step with the config. ngfwd owns only what it creates: VRF devices named
-// vrf-<name> (never vrf-mgmt, which first boot owns) and interfaces whose
-// name contains a dot (VLAN subinterfaces such as inside.20). The physical
-// mgmt, inside and outside interfaces are never touched.
+// Package netdev keeps the kernel's VRF devices, bonds and VLAN
+// subinterfaces in step with the config. ngfwd owns only what it creates: VRF
+// devices named vrf-<name> (never vrf-mgmt, which first boot owns), bonds,
+// and interfaces whose name contains a dot (VLAN subinterfaces such as
+// inside.20). Of the physical NICs it touches only the extra ones (nic3,
+// nic4, ...): bond members are enslaved and brought up, and every other
+// extra NIC is kept down, so no unconfigured, unfiltered link is ever up.
+// mgmt, inside and outside are never touched.
 package netdev
 
 import (
@@ -12,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/stevejboyle/sjb-os/internal/nicnames"
 )
 
 // VRF is a wanted VRF device.
@@ -29,16 +34,26 @@ type VLAN struct {
 	Addr   string `json:"address,omitempty"`    // CIDR, or "" for none
 }
 
+// Bond is a wanted bond of extra NICs.
+type Bond struct {
+	Name    string   `json:"name"`              // lag1
+	Mode    string   `json:"mode"`              // active-backup
+	Members []string `json:"members"`           // nic3, nic4
+	Primary string   `json:"primary,omitempty"` // a member, or ""
+	Addr    string   `json:"address,omitempty"` // CIDR, or "" (a trunk bond has none)
+}
+
 // Want is everything ngfwd should have in place.
 type Want struct {
 	VRFs  []VRF
+	Bonds []Bond
 	VLANs []VLAN
 }
 
 // State reports one wanted device.
 type State struct {
 	Name  string `json:"name"`
-	Kind  string `json:"kind"` // vrf or vlan
+	Kind  string `json:"kind"` // vrf, bond or vlan
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 }
@@ -56,6 +71,9 @@ func (Noop) Sync(w Want) ([]State, error) {
 	var out []State
 	for _, v := range w.VRFs {
 		out = append(out, State{Name: v.Dev, Kind: "vrf", Error: "devices are not managed on this system"})
+	}
+	for _, b := range w.Bonds {
+		out = append(out, State{Name: b.Name, Kind: "bond", Error: "devices are not managed on this system"})
 	}
 	for _, v := range w.VLANs {
 		out = append(out, State{Name: v.Name, Kind: "vlan", Error: "devices are not managed on this system"})
@@ -96,8 +114,10 @@ type link struct {
 	LinkInfo struct {
 		Kind string `json:"info_kind"`
 		Data struct {
-			Table int `json:"table"`
-			ID    int `json:"id"`
+			Table   int    `json:"table"`
+			ID      int    `json:"id"`
+			Mode    string `json:"mode"`    // bond
+			Primary string `json:"primary"` // bond
 		} `json:"info_data"`
 	} `json:"linkinfo"`
 	AddrInfo []struct {
@@ -114,6 +134,8 @@ func (l link) owned() bool {
 		return strings.HasPrefix(l.Name, "vrf-") && l.Name != "vrf-mgmt"
 	case "vlan":
 		return strings.Contains(l.Name, ".")
+	case "bond":
+		return true // the appliance has no bonds but ngfwd's
 	}
 	return false
 }
@@ -154,11 +176,20 @@ func (e Exec) Sync(w Want) ([]State, error) {
 	for _, v := range w.VLANs {
 		wantVLAN[v.Name] = v
 	}
+	wantBond := map[string]Bond{}
+	memberOf := map[string]string{}
+	for _, b := range w.Bonds {
+		wantBond[b.Name] = b
+		for _, m := range b.Members {
+			memberOf[m] = b.Name
+		}
+	}
 
 	// Remove owned devices that are no longer wanted, or that differ in a
-	// way only re-creating fixes (VRF table, VLAN id or parent). VLANs first:
-	// they may be enslaved to a VRF being removed.
-	for _, kind := range []string{"vlan", "vrf"} {
+	// way only re-creating fixes (VRF table, VLAN id or parent, bond mode).
+	// VLANs first: they may sit on a bond or be enslaved to a VRF being
+	// removed. Deleting a bond releases its members.
+	for _, kind := range []string{"vlan", "bond", "vrf"} {
 		for _, l := range links {
 			if l.LinkInfo.Kind != kind || !l.owned() {
 				continue
@@ -171,14 +202,45 @@ func (e Exec) Sync(w Want) ([]State, error) {
 			case "vrf":
 				v, ok := wantVRF[l.Name]
 				keep = ok && v.Table == l.LinkInfo.Data.Table
+			case "bond":
+				b, ok := wantBond[l.Name]
+				keep = ok && b.Mode == l.LinkInfo.Data.Mode
 			}
 			if !keep {
 				if _, err := e.run("link", "del", l.Name); err != nil {
 					return nil, err
 				}
 				delete(have, l.Name)
+				if kind == "bond" {
+					for n, m := range have {
+						if m.Master == l.Name {
+							m.Master = ""
+							have[n] = m
+						}
+					}
+				}
 			}
 		}
+	}
+
+	// Extra NICs no bond wants: out of any bond and down.
+	for _, l := range links {
+		if !nicnames.IsExtra(l.Name) || memberOf[l.Name] != "" {
+			continue
+		}
+		cur := have[l.Name]
+		if cur.Master != "" {
+			if _, err := e.run("link", "set", l.Name, "nomaster"); err != nil {
+				return nil, err
+			}
+		}
+		if cur.up() {
+			if _, err := e.run("link", "set", l.Name, "down"); err != nil {
+				return nil, err
+			}
+		}
+		cur.Master, cur.Flags = "", nil
+		have[l.Name] = cur
 	}
 
 	var states []State
@@ -190,6 +252,27 @@ func (e Exec) Sync(w Want) ([]State, error) {
 		}
 		st.OK = err == nil
 		states = append(states, st)
+	}
+	for _, b := range w.Bonds {
+		st := State{Name: b.Name, Kind: "bond"}
+		err := e.bond(b, have)
+		if err != nil {
+			st.Error = err.Error()
+		}
+		st.OK = err == nil
+		states = append(states, st)
+	}
+	if len(w.Bonds) > 0 && len(w.VLANs) > 0 {
+		// VLANs may sit on a bond just made: read the links again.
+		if out, err := e.run("-j", "-d", "addr", "show"); err == nil {
+			var again []link
+			if json.Unmarshal(out, &again) == nil {
+				have = map[string]link{}
+				for _, l := range again {
+					have[l.Name] = l
+				}
+			}
+		}
 	}
 	for _, v := range w.VLANs {
 		st := State{Name: v.Name, Kind: "vlan"}
@@ -239,23 +322,91 @@ func (e Exec) vlan(v VLAN, have map[string]link) error {
 			}
 		}
 	}
+	return e.addrUp(v.Name, v.Addr, l, ok)
+}
+
+// addrUp gives an owned device exactly the address want (or none) and
+// brings it up. l is the device as read (ok: it existed then).
+func (e Exec) addrUp(name, want string, l link, ok bool) error {
 	cur := l.addrs()
-	if !(len(cur) == 1 && cur[0] == v.Addr) && !(len(cur) == 0 && v.Addr == "") {
+	if !(len(cur) == 1 && cur[0] == want) && !(len(cur) == 0 && want == "") {
 		if len(cur) > 0 {
-			if _, err := e.run("addr", "flush", "dev", v.Name, "scope", "global"); err != nil {
+			if _, err := e.run("addr", "flush", "dev", name, "scope", "global"); err != nil {
 				return err
 			}
 		}
-		if v.Addr != "" {
-			if _, err := e.run("addr", "add", v.Addr, "dev", v.Name); err != nil {
+		if want != "" {
+			if _, err := e.run("addr", "add", want, "dev", name); err != nil {
 				return err
 			}
 		}
 	}
 	if !ok || !l.up() {
-		if _, err := e.run("link", "set", v.Name, "up"); err != nil {
+		if _, err := e.run("link", "set", name, "up"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// bond creates the bond if needed, enslaves its members (each must be down
+// to join), sets the primary, and brings members and bond up. A missing
+// member is reported; the bond still runs on the others.
+func (e Exec) bond(b Bond, have map[string]link) error {
+	l, ok := have[b.Name]
+	if !ok {
+		if _, err := e.run("link", "add", b.Name, "type", "bond", "mode", b.Mode, "miimon", "100"); err != nil {
+			return err
+		}
+	}
+	// Members of this bond the config no longer lists.
+	for n, m := range have {
+		if m.Master == b.Name && !slices.Contains(b.Members, n) {
+			if _, err := e.run("link", "set", n, "nomaster"); err != nil {
+				return err
+			}
+			if _, err := e.run("link", "set", n, "down"); err != nil {
+				return err
+			}
+		}
+	}
+	var missing []string
+	for _, m := range b.Members {
+		ml, exists := have[m]
+		if !exists {
+			missing = append(missing, m)
+			continue
+		}
+		if ml.Master != b.Name {
+			if ml.Master != "" {
+				if _, err := e.run("link", "set", m, "nomaster"); err != nil {
+					return err
+				}
+			}
+			if _, err := e.run("link", "set", m, "down"); err != nil {
+				return err
+			}
+			if _, err := e.run("link", "set", m, "master", b.Name); err != nil {
+				return err
+			}
+			ml.Flags = nil
+		}
+		if !ml.up() {
+			if _, err := e.run("link", "set", m, "up"); err != nil {
+				return err
+			}
+		}
+	}
+	if b.Primary != "" && l.LinkInfo.Data.Primary != b.Primary && !slices.Contains(missing, b.Primary) {
+		if _, err := e.run("link", "set", b.Name, "type", "bond", "primary", b.Primary); err != nil {
+			return err
+		}
+	}
+	if err := e.addrUp(b.Name, b.Addr, l, ok); err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("member %s doesn't exist (the bond runs on the others; add the NIC and restart)", strings.Join(missing, ", "))
 	}
 	return nil
 }

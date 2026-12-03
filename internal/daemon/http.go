@@ -375,6 +375,9 @@ func (d *Daemon) mgmtRoutes() []mgmtRoute {
 			}
 			reply(w, states, nil)
 		}},
+		{"GET /v1/bonds", view(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
+			reply(w, d.Bonds(), nil)
+		}},
 		{"GET /v1/nics", view(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
 			states := d.NICs()
 			if states == nil {

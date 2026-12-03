@@ -133,7 +133,12 @@ var Kinds = []*Kind{
 	{Name: "vrf", Key: "vrfs", Help: "VRFs: separate routing tables", Attrs: []Attr{
 		{Name: "table", Field: "table", Kind: vInt, Hint: "<1001-65535>", Help: "routing table number (leave unset to pick one)"},
 	}},
-	{Name: "interface", Key: "interfaces", Help: "interfaces, zones and VLAN subinterfaces (inside.20 = VLAN 20 on inside)", Attrs: []Attr{
+	{Name: "bond", Key: "bonds", Help: "bonds of extra NICs (nic3, nic4, ...): one carries the traffic, the others take over; then set interface <bond> zone ...", Attrs: []Attr{
+		{Name: "mode", Field: "mode", Kind: vEnum, Enum: []string{"active-backup"}, Help: "active-backup (the default and only mode: one member at a time)"},
+		{Name: "members", Field: "members", Kind: vList, Hint: "<nicN>", Help: "extra NICs, e.g. [ nic3 nic4 ] (show interfaces lists them)"},
+		{Name: "primary", Field: "primary", Kind: vStr, Hint: "<nicN>", Help: "the member that carries traffic whenever its link is up (unset: whichever came up first)"},
+	}},
+	{Name: "interface", Key: "interfaces", Help: "interfaces, zones and VLAN subinterfaces (inside.20 = VLAN 20 on inside)", NameRefs: []string{"bonds"}, Attrs: []Attr{
 		{Name: "zone", Field: "zone", Kind: vRef, Refs: zones, Help: "zone the interface belongs to (delete it on inside or outside to make a trunk that only carries VLANs)"},
 		{Name: "address", Field: "address", Kind: vStr, Hint: "<cidr>", Help: "e.g. 192.168.1.20/24; applied at commit, replacing the deployment's on inside/outside (informational on mgmt)"},
 		{Name: "vrf", Field: "vrf", Kind: vRef, Refs: vrfKeys, Fixed: []string{"default"}, Help: "VRF (VLAN subinterfaces only)"},
@@ -205,6 +210,11 @@ var Kinds = []*Kind{
 		{Name: "v3-users", Field: "v3_users", Kind: vList, Hint: "<credential>", Help: "v3 credentials that may poll (show snmp lists them)"},
 		{Name: "v2c-communities", Field: "v2c_communities", Kind: vList, Hint: "<credential>", Help: "v2c credentials that may poll, from the managers only"},
 		{Name: "managers", Field: "managers", Kind: vList, Hint: "<ip or cidr>", Help: "addresses v2c polls are accepted from"},
+	}},
+	{Name: "lldp", Key: "lldp", Singleton: true, Help: "LLDP: announce the firewall to its link neighbours and list them (show lldp neighbors)", Attrs: []Attr{
+		{Name: "enabled", Field: "enabled", Kind: vEnum, Enum: []string{"on", "off"}, Help: "run LLDP (off unless set on)"},
+		{Name: "mode", Field: "mode", Kind: vEnum, Enum: []string{"rx-and-tx", "rx-only", "tx-only"}, Help: "rx-and-tx (default): send and receive; rx-only: listen only; tx-only: send only"},
+		{Name: "interfaces", Field: "interfaces", Kind: vList, Refs: ifaces, Help: "where LLDP runs (a bond means its members); unset: inside, outside and every bond member, not mgmt"},
 	}},
 	{Name: "snmp-trap-receiver", Key: "snmp_trap_receivers", Help: "managers the SNMP agent sends traps to (link up/down, service down, IPS engine down, commit failed)", Attrs: []Attr{
 		{Name: "address", Field: "address", Kind: vStr, Hint: "<ip>", Help: "the receiver's IPv4 address (on the management network)"},

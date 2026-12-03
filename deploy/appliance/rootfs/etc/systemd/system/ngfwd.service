@@ -23,6 +23,7 @@ ExecStart=/usr/local/sbin/ngfwd \
     -users /etc/ngfw/users.json \
     -roles /etc/ngfw/roles.json \
     -hostname-dir /etc \
+    -nic-link-dir /etc/systemd/network \
     -timesyncd-dir /etc/systemd/timesyncd.conf.d \
     -bootstrap /etc/ngfw/initial.yaml
 # ngfwd opens its socket once the ruleset is loaded and the IPS and TLS

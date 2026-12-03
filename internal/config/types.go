@@ -19,6 +19,10 @@ type Config struct {
 	NAT               []NATRule          `yaml:"nat" json:"nat"`
 	Routes            []Route            `yaml:"routes,omitempty" json:"routes"`
 	VRFs              []VRF              `yaml:"vrfs,omitempty" json:"vrfs"`
+	// Bonds join extra NICs (nic3, nic4, ...) into one interface.
+	Bonds []Bond `yaml:"bonds,omitempty" json:"bonds"`
+	// LLDP announces the appliance to, and lists, its link neighbours.
+	LLDP LLDP `yaml:"lldp,omitempty" json:"lldp"`
 
 	// Dynamic routing (FRR).
 	Routing        []Routing       `yaml:"routing,omitempty" json:"routing"`

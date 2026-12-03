@@ -991,6 +991,11 @@ func (c *compiler) input(b *strings.Builder) {
 	for _, z := range zoned {
 		fmt.Fprintf(b, "\t\t%s counter drop comment \"zone-to-firewall\"\n", z)
 	}
+	// Extra NICs (nic3, nic4, ...) are only ever bond members, whose
+	// traffic arrives as the bond's; one used any other way, or brought up
+	// by hand, gets nothing through to the firewall (netdev keeps unused
+	// ones down). It's unzoned, so nothing else here would stop it.
+	b.WriteString("\t\tiifname \"nic*\" counter drop comment \"extra NIC: bond members only\"\n")
 	b.WriteString("\t}\n")
 }
 

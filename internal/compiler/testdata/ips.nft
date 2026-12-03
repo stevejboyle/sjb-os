@@ -55,6 +55,7 @@ table inet ngfw {
 		ct state invalid drop
 		iifname { "inside", "inside.20", "outside" } meta l4proto icmp accept
 		iifname { "inside", "inside.20", "outside" } counter drop comment "zone-to-firewall"
+		iifname "nic*" counter drop comment "extra NIC: bond members only"
 	}
 
 	chain postrouting {

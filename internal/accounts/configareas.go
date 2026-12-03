@@ -24,6 +24,8 @@ var configFieldArea = map[string]Area{
 	"NAT":                  Policy,
 	"Routes":               Network,
 	"VRFs":                 Network,
+	"Bonds":                Network,
+	"LLDP":                 Network,
 	"Routing":              Network,
 	"BGPNeighbors":         Network,
 	"OSPFInterfaces":       Network,

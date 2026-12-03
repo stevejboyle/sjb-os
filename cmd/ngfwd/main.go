@@ -39,6 +39,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/netdev"
 	"github.com/stevejboyle/sjb-os/internal/nft"
 	"github.com/stevejboyle/sjb-os/internal/nicaddr"
+	"github.com/stevejboyle/sjb-os/internal/nicnames"
 	"github.com/stevejboyle/sjb-os/internal/ospkg"
 	"github.com/stevejboyle/sjb-os/internal/routes"
 	"github.com/stevejboyle/sjb-os/internal/snmp"
@@ -74,6 +75,7 @@ func main() {
 	flag.StringVar(&keaPath, "kea", "/usr/sbin/kea-dhcp4", "path to kea-dhcp4, the DHCP server (empty: don't manage DHCP, for development)")
 	flag.StringVar(&snmpdPath, "snmpd", "/usr/sbin/snmpd", "path to snmpd, the SNMP agent (empty: don't manage SNMP, for development)")
 	flag.StringVar(&snmpCreds, "snmp-credentials", snmp.CredentialsPath, "SNMP credentials file (v3 users, v2c communities)")
+	flag.StringVar(&nicLinkDir, "nic-link-dir", "", "name extra NICs nic3, nic4, ... at start, keeping each name with a .link file in this directory (the appliance passes /etc/systemd/network; empty: leave NIC names alone)")
 	flag.StringVar(&ipPath, "ip", "ip", "path to the ip binary for static routes (empty: don't manage routes, for development)")
 	flag.StringVar(&timesyncdDir, "timesyncd-dir", "", "apply system.ntp_servers as a systemd-timesyncd drop-in in this directory, and require a synchronized clock for online update checks (the appliance passes /etc/systemd/timesyncd.conf.d; empty: leave time alone)")
 	flag.StringVar(&hostnameDir, "hostname-dir", "", "apply system.hostname to the system: the hostname and hosts files in this directory, and the live hostname (the appliance passes /etc; empty: leave the hostname alone)")
@@ -237,6 +239,20 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 	if geoDir != "" {
 		d.SetGeoIP(geoip.Store{Shipped: filepath.Join(ui.root, "usr/share/sjb-os/geoip"), Local: geoDir}, nil)
 		go d.RunGeoIPUpdates(context.Background())
+	}
+	// Extra NICs get their names before the network config goes in: bonds
+	// name them.
+	if nicLinkDir != "" && ipPath != "" {
+		n := nicnames.Namer{SysRoot: "/sys", LinkDir: nicLinkDir, Log: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) },
+			Run: func(args ...string) error {
+				if out, err := exec.Command(ipPath, args...).CombinedOutput(); err != nil {
+					return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+				}
+				return nil
+			}}
+		if _, err := n.Apply(); err != nil {
+			log.Warn("extra NICs not all named", "error", err)
+		}
 	}
 	if err := d.Start(); err != nil {
 		return err
@@ -415,7 +431,7 @@ func socketCaller(c net.Conn) accounts.Caller {
 var mgmtGroup string
 
 // ipPath is the ip binary for static routes (set by -ip).
-var ipPath string
+var ipPath, nicLinkDir string
 
 // hostnameDir is where the hostname and hosts files are (/etc on the
 // appliance); empty leaves the hostname alone.

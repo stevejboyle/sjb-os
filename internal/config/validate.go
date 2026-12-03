@@ -500,6 +500,8 @@ func (c *Config) Validate() error {
 	v.decryption(c, zones, addrs)
 	v.logServers(c)
 	v.snmp(c)
+	v.bonds(c, ifaces)
+	v.lldp(c, ifaces)
 
 	return errors.Join(v.errs...)
 }

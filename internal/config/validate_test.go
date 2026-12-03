@@ -482,3 +482,78 @@ func TestUpdateSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestBonds(t *testing.T) {
+	ok := func() *Config {
+		c := base()
+		c.Bonds = []Bond{{Name: "lag1", Members: []string{"nic3", "nic4"}, Primary: "nic4"}}
+		c.Interfaces = append(c.Interfaces, Interface{Name: "lag1", Zone: "internet", Address: "192.0.2.1/24"})
+		return c
+	}
+	if err := ok().Validate(); err != nil {
+		t.Fatalf("valid bond: %v", err)
+	}
+	// A trunk bond with a VLAN on it.
+	c := ok()
+	c.Interfaces[len(c.Interfaces)-1] = Interface{Name: "lag1"}
+	c.Interfaces = append(c.Interfaces, Interface{Name: "lag1.30", Zone: "internet", Address: "192.0.2.1/24"})
+	if err := c.Validate(); err != nil {
+		t.Fatalf("trunk bond: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		edit func(*Config)
+		want string
+	}{
+		"lacp":            {func(c *Config) { c.Bonds[0].Mode = "802.3ad" }, "LACP"},
+		"one member":      {func(c *Config) { c.Bonds[0].Members = []string{"nic3"} }, "at least 2"},
+		"role member":     {func(c *Config) { c.Bonds[0].Members = []string{"nic3", "eth1"} }, `member "eth1": only extra NICs`},
+		"named like nic":  {func(c *Config) { c.Bonds[0].Name = "nic5"; c.Interfaces[2].Name = "nic5" }, "is a NIC's name"},
+		"dot":             {func(c *Config) { c.Bonds[0].Name = "lag.1" }, "invalid name"},
+		"primary":         {func(c *Config) { c.Bonds[0].Primary = "nic9" }, "primary"},
+		"not interface":   {func(c *Config) { c.Interfaces = c.Interfaces[:2] }, "add the bond under interfaces"},
+		"member as iface": {func(c *Config) { c.Interfaces = append(c.Interfaces, Interface{Name: "nic3", Zone: "users"}) }, "also listed under interfaces"},
+		"two bonds": {func(c *Config) {
+			c.Bonds = append(c.Bonds, Bond{Name: "lag2", Members: []string{"nic4", "nic5"}})
+			c.Interfaces = append(c.Interfaces, Interface{Name: "lag2", Zone: "users"})
+		}, `already in bond "lag1"`},
+		"vlan on member": {func(c *Config) { c.Interfaces = append(c.Interfaces, Interface{Name: "nic3.30", Zone: "users"}) }, "VLANs go on the bond"},
+	} {
+		c := ok()
+		tc.edit(c)
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want an error with %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestLLDP(t *testing.T) {
+	c := base()
+	c.Bonds = []Bond{{Name: "lag1", Members: []string{"nic3", "nic4"}}}
+	c.Interfaces = append(c.Interfaces, Interface{Name: "lag1"}, Interface{Name: "lag1.30", Zone: "internet"}, Interface{Name: "eth1.40", Zone: "users"})
+	c.LLDP = LLDP{Enabled: "on"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.LLDPPorts(), " "); got != "eth1 nic3 nic4" {
+		t.Fatalf("default ports %q, want the data links and bond members, no mgmt, no VLANs", got)
+	}
+	c.LLDP.Interfaces = []string{"mgmt0", "lag1"}
+	if got := strings.Join(c.LLDPPorts(), " "); got != "mgmt0 nic3 nic4" {
+		t.Fatalf("ports %q", got)
+	}
+	for name, tc := range map[string]struct {
+		l    LLDP
+		want string
+	}{
+		"mode":    {LLDP{Enabled: "on", Mode: "loud"}, "lldp.mode"},
+		"enabled": {LLDP{Enabled: "yes"}, "lldp.enabled"},
+		"unknown": {LLDP{Enabled: "on", Interfaces: []string{"eth9"}}, `"eth9" is not an interface`},
+		"vlan":    {LLDP{Enabled: "on", Interfaces: []string{"lag1.30"}}, "name lag1 instead"},
+	} {
+		c.LLDP = tc.l
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+}
