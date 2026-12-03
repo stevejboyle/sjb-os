@@ -272,6 +272,45 @@ commit "$(hp hp-off "$NAT_FWD" "$STATIC_HP_OFF" "$RULES_OUT" "$RULE_IN" "$RULE_H
 check "hairpin off: dmz no longer reaches the static address" test -z "$(seen_by_server ngfw-dmz 203.0.113.20)"
 check "hairpin off: the internet still reaches the static address" test "$(from_inet http://203.0.113.20/)" = sjb-nat-gate
 
+# 7. A policy commit while a masqueraded connection streams: it carries on
+# (0.9.19-r02: connections are rechecked, not flushed; the flush lost the
+# masquerade mapping and cut it).
+ip netns exec ngfw-inet python3 -c '
+import socketserver, time
+class H(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            for i in range(200):
+                self.request.sendall(b"line %d\n" % i); time.sleep(0.1)
+        except OSError:
+            pass
+class S(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+S(("203.0.113.10", 7002), H).serve_forever()' >/dev/null 2>&1 &
+PIDS+=($!)
+sleep 0.5
+ip netns exec ngfw-users python3 -c '
+import socket, time
+t0, n, last, end = time.time(), 0, 0, "still-open"
+try:
+    s = socket.create_connection(("203.0.113.10", 7002), timeout=5); s.settimeout(5)
+    while time.time() - t0 < 12:
+        c = s.recv(4096)
+        if not c:
+            end = "eof"; break
+        n += c.count(b"\n"); last = time.time() - t0
+except Exception as e:
+    end = type(e).__name__
+print(n, round(last, 2), end)' >"$WORK/masq-stream.out" 2>&1 &
+SP=$!
+sleep 4
+{ cat "$WORK/hp-off.yaml"; printf '%s\n' '  - name: extra-for-the-commit-test' '    from: [users]' '    to: [internet]' '    destination: [server-public]' '    action: deny'; } >"$WORK/commit-test.yaml"
+commit "$WORK/commit-test.yaml" "policy change while a masqueraded connection streams"
+wait $SP
+read -r mn mlast mend <"$WORK/masq-stream.out"
+check "a policy commit while a masqueraded connection streams: it carries on ($mn lines, the last at $mlast s of 12, $mend)" \
+	python3 -c 'import sys; sys.exit(0 if sys.argv[1] == "still-open" and float(sys.argv[2]) >= 10.5 else 1)' "$mend" "$mlast"
+
 echo
 if (( FAILS > 0 )); then echo "NAT GATE: $FAILS check(s) failed"; exit 1; fi
 echo "NAT GATE: all checks passed"
