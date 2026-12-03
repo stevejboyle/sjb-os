@@ -168,7 +168,7 @@ func TestSyncBonds(t *testing.T) {
 		"link del lag9",      // a bond the config no longer has
 		"link set nic5 down", // spare extra NICs go down
 		"link set nic6 down", // released from lag9, now spare
-		"link add lag1 type bond mode active-backup miimon 100",
+		"link add lag1 type bond mode active-backup miimon 100 fail_over_mac active",
 		"link set nic3 down", "link set nic3 master lag1", "link set nic3 up",
 		"link set nic4 down", "link set nic4 master lag1", "link set nic4 up",
 		"link set lag1 type bond primary nic3",

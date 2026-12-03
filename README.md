@@ -262,6 +262,8 @@ on Steve's own ESXi lab):
   through; fail-open. See the guide's caveats first.
 - Static routes, VRFs and VLAN subinterfaces, BGP and OSPF (FRR); a DHCP
   server (Kea).
+- Extra NICs and active-backup bonds of them, and LLDP with neighbours in
+  the CLI, the web UI and LLDP-MIB (0.9.20-r01).
 - A web UI and a captive configure-and-commit CLI; traffic, threat,
   decryption and system logs with queries; dashboard statistics.
 - Log forwarding to syslog servers or a SIEM (0.9.11-r01): RFC 5424 over

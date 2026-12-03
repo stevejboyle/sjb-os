@@ -353,9 +353,13 @@ func (e Exec) addrUp(name, want string, l link, ok bool) error {
 // to join), sets the primary, and brings members and bond up. A missing
 // member is reported; the bond still runs on the others.
 func (e Exec) bond(b Bond, have map[string]link) error {
+	// fail_over_mac active: the bond uses the active member's own MAC, so no
+	// vNIC's address ever changes (ESXi port groups often reject MAC
+	// changes); a failover moves the bond to the new member's MAC and
+	// announces it.
 	l, ok := have[b.Name]
 	if !ok {
-		if _, err := e.run("link", "add", b.Name, "type", "bond", "mode", b.Mode, "miimon", "100"); err != nil {
+		if _, err := e.run("link", "add", b.Name, "type", "bond", "mode", b.Mode, "miimon", "100", "fail_over_mac", "active"); err != nil {
 			return err
 		}
 	}

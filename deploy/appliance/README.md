@@ -461,8 +461,8 @@ In configure mode the same is `set vrf lab-a`, `set interface inside.20
 zone labs vrf lab-a address 172.16.0.1/24`, `set route lab-a-to-b vrf lab-a
 destination 172.17.0.0/16 next-vrf lab-b`.
 
-- VLANs go on inside or outside (not mgmt), IDs 1-4094; the port group must
-  trunk VLANs (VLAN ID 4095 in vSphere).
+- VLANs go on inside, outside or a [bond](#extra-nics-and-bonds) (not mgmt),
+  IDs 1-4094; the port group must trunk VLANs (VLAN ID 4095 in vSphere).
 - **Trunks (0.9.10-r02):** when inside or outside only carries VLANs, give
   it no zone and no address (`delete interface inside zone`, or
   `- name: inside` alone in YAML). It becomes a trunk: SJB-OS drops
@@ -499,6 +499,98 @@ destination 172.17.0.0/16 next-vrf lab-b`.
   [How it works](#how-it-works)), with link-local addresses (169.254.77.x)
   that never leave the appliance. Nothing to configure; ngfwd creates and
   removes them with decryption.
+
+## Extra NICs and bonds
+
+From 0.9.20-r01, a NIC you add to the VM beyond mgmt, inside and outside
+gets a name of its own: `nic3`, `nic4`, and so on, in the order of their
+PCI slots. ngfwd names them when it starts. Add the vNICs in vSphere
+(vmxnet3), then reboot the appliance or restart it from the CLI
+(`request system reboot`). A `.link` file keeps each name across reboots,
+matched by the NIC's MAC address.
+
+Extra NICs are only for bonds in this release. A NIC that no bond uses is
+kept down, and the firewall drops anything that arrives on one.
+
+A **bond** joins two or more extra NICs into one interface. The mode is
+active-backup: one member carries all the traffic, and when its link fails
+another member takes over. The bond is then an interface like inside: give
+it a zone and an address, or VLAN subinterfaces such as `lag1.30`.
+
+```yaml
+bonds:
+  - name: lag1
+    members: [nic3, nic4]
+    primary: nic3          # optional: carries traffic whenever its link is up
+interfaces:
+  - name: lag1
+    zone: servers
+    address: 10.30.0.1/24
+```
+
+In configure mode: `set bond lag1 members [ nic3 nic4 ] primary nic3`, then
+`set interface lag1 zone servers address 10.30.0.1/24`, then commit. The web
+UI's Networking → Interfaces page has a Bonds list.
+
+- `show interfaces` lists each bond with its members: which one is active,
+  each member's link, and how many link failures each has had.
+- A bond name has up to 15 letters, digits, `_` or `-`, and can't be a NIC's
+  name. A NIC belongs to one bond at most, and is never listed under
+  interfaces itself; VLANs go on the bond, not on a member.
+- A member that doesn't exist (a vNIC removed, or not added yet) is
+  reported, and the bond runs on the others.
+- The bond uses the active member's own MAC address, so no vNIC's address
+  ever changes, and the port group's "MAC address changes" setting can stay
+  at Reject. A failover switches the bond to the new member's MAC and
+  announces it (gratuitous ARP), so neighbours and switches follow at once.
+- **On ESXi**, a port group already fails over between the host's uplinks
+  by itself, so a bond of two vNICs on one port group adds little. Use one
+  when the members sit on different port groups or virtual switches, each
+  with its own uplink, or on PCI passthrough NICs.
+- **LACP (802.3ad) isn't supported.** A vSwitch doesn't negotiate LACP with
+  a VM.
+- A rollback to a version before 0.9.20-r01 deletes the bonds and leaves
+  the extra NICs down; older versions don't manage them.
+
+## LLDP
+
+LLDP (IEEE 802.1AB) announces the firewall to the switches it is plugged
+into, and lists what they announce (0.9.20-r01 and later). The firewall
+announces:
+- its hostname, and "SJB-OS" with the version as its description;
+- the interface's name as the port ID;
+- the management interface's address, where the web UI and SSH are.
+
+```yaml
+lldp:
+  enabled: "on"
+  mode: rx-and-tx            # or rx-only (listen only), tx-only
+  interfaces: [inside, lag1] # optional; a bond means its members
+```
+
+In configure mode: `set lldp enabled on`, optionally `set lldp mode rx-only`
+and `set lldp interfaces [ inside lag1 ]`, then commit. With no interfaces
+listed, LLDP runs on inside, outside and every bond member. mgmt only joins
+when you list it. It never runs on VLAN subinterfaces: LLDP is untagged, on
+the link itself.
+
+- `show lldp` shows the state, the mode and the interfaces.
+- `show lldp neighbors` lists what has been heard: the interface, the
+  neighbour's name, its port, management address and chassis ID.
+- The web UI's Networking → Interfaces page has the same, in its LLDP panel.
+- The firewall sends every 30 seconds (lldpd's default), with a hold time
+  of 120 seconds. A neighbour that stops sending disappears after its own
+  hold time. ngfwd logs neighbours as they appear and go.
+- With the SNMP agent on, the standard LLDP-MIB (`1.0.8802.1.1.2`) serves
+  the same neighbours and the local system.
+- **On ESXi**, the virtual switch must pass LLDP frames through to the VM;
+  one that runs LLDP discovery itself may keep them. If `show lldp
+  neighbors` stays empty, check the virtual switch's discovery settings
+  first, then that the physical switch sends LLDP on that port.
+- LLDP runs in lldpd (Debian's package, shipped with the release), which
+  runs only while LLDP is on. Upgrades install it in the background, so
+  `show lldp` may say "isn't installed yet" for a minute after an upgrade.
+- A rollback to a version before 0.9.20-r01 stops lldpd.
 
 ## BGP and OSPF
 
@@ -1665,6 +1757,10 @@ them.
 certificate) serves Prometheus metrics, all named `sjbos_*`:
 
 - **Interfaces:** bytes, packets, errors and drops in and out, and up/down.
+- **Bonds:** each member's link (`sjbos_bond_member_up`), the member carrying
+  traffic (`sjbos_bond_member_active`), and link failures
+  (`sjbos_bond_failovers_total`).
+- **LLDP:** neighbours heard per interface (`sjbos_lldp_neighbors`).
 - **Sessions:** connections tracked, and the limit.
 - **Security rules:** packets and bytes each rule matched, plus the default
   deny.
@@ -1748,8 +1844,9 @@ A read-only SNMP agent (net-snmp's snmpd, in the management VRF) answers:
 - **v2c communities:** only from the addresses listed in `managers`, since
   v2c sends the community in clear text.
 
-It serves the standard MIBs (IF-MIB for interfaces, HOST-RESOURCES-MIB,
-UCD-SNMP-MIB) and SJB-OS's own, SJB-OS-MIB. That MIB covers the version,
+It serves the standard MIBs (IF-MIB for interfaces, bonds and their members
+included, HOST-RESOURCES-MIB, UCD-SNMP-MIB, and LLDP-MIB while
+[LLDP](#lldp) is on) and SJB-OS's own, SJB-OS-MIB. That MIB covers the version,
 config, sessions, IPS, decryption and App Identification, and has tables of
 services, security rules, NAT entries, log servers and IPS matches by
 severity. Its file is `/usr/share/sjb-os/mibs/SJB-OS-MIB.txt` on the
@@ -2415,8 +2512,9 @@ unchanged. The full history lives in `/var/lib/ngfw/revisions/`.
 - SNMP is read-only (no sets) and has no SNMPv1. Traps are the four kinds
   above, with no custom thresholds. An inform to an unreachable receiver
   holds up the agent's answers for a few seconds, so prefer traps for a
-  receiver that is often down. SJB-OS-MIB sits under an experimental OID
-  until there is an enterprise number, so expect it to move once.
+  receiver that is often down.
+- Bonds are active-backup only (no LACP), and extra NICs are only bond
+  members. LLDP has no LLDP-MED and no per-interface transmit settings.
 - Restoring users and roles merges (it never deletes a user or role) and
   applies at once; only the config restore goes through commit and
   rollback.

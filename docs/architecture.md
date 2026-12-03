@@ -560,6 +560,15 @@ every subprocess has a time limit.
   every 10 s (restart when it changed, stop and remove when SNMP is off).
   A unit drop-in runs snmpd in `vrf-mgmt` with the DISMAN trigger modules
   on, and strips stored `usmUser` lines at each start.
+- **LLDP (0.9.20-r01):** Debian's lldpd. `internal/lldp` compiles `lldp`
+  (ports from `Config.LLDPPorts`: bonds expanded to their members, never
+  VLANs) into `/etc/lldpd.d/sjb-os.conf`; `syncLLDPLocked` applies it like
+  snmpd's (restart on change, stop and remove when off). A unit drop-in
+  makes the file a start condition and runs `lldpd -x -k -i -O <file>`, so
+  the package never starts it on its own. While LLDP is on, snmpd.conf
+  adds `master agentx` and lldpd serves LLDP-MIB as a subagent. Neighbours
+  come from `lldpcli -f json0`: live for `GET /v1/lldp` (no d.mu), and a
+  30 s poll that logs changes and feeds `sjbos_lldp_neighbors`.
 - **SJB-OS-MIB:** `pass_persist` to `fwctl snmp-pass`, which reads
   `/run/sjb-os/metrics.json` (saved every 15 s while SNMP is on, group
   Debian-snmp). It needs no access to ngfwd's socket. A snapshot older

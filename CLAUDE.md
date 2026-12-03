@@ -21,7 +21,9 @@ outside) and manages it over SSH and the tag API on mgmt.
 
 - User-facing docs describe the appliance only: no instructions for running
   ngfwd on a hand-built host, a laptop or a container.
-- Interface names on the appliance are always `mgmt`, `inside`, `outside`;
+- Interface names on the appliance are `mgmt`, `inside`, `outside`, plus
+  (0.9.20-r01) extra NICs `nic3`, `nic4`, ... (internal/nicnames, named
+  at ngfwd start by PCI order, `10-nicN.link` by MAC) and bonds of them;
   paths are `/etc/ngfw` (keys, TLS, initial config) and `/var/lib/ngfw`
   (revisions, tags). Features must work within that layout.
 - Anything a feature needs at runtime (packages, units, sysctls, files) goes
@@ -57,7 +59,10 @@ outside) and manages it over SSH and the tag API on mgmt.
   undo locks those before a rollback to a version before 0.9.9-r09
   (`RBAC_VERSION` there: change it if this ships under another version;
   likewise `SNMP_VERSION`, 0.9.13-r01, below which undo stops snmpd and
-  removes its config, and `SWAP_VERSION`, 0.9.17-r03, the swap file).
+  removes its config, `SWAP_VERSION`, 0.9.17-r03, the swap file, and
+  `LLDP_BOND_VERSION`, 0.9.20-r01, below which undo stops lldpd, removes
+  its file and deletes bonds; ngfwd's 10 s resync leaves bonds and LLDP
+  alone while a rollback holds the upgrade lock).
 - Root: only what the operator sets at deploy time: `root_ssh_key` (SSH,
   key only, written by first boot to `/etc/ngfw/root_authorized_keys`,
   which upgrades never touch) and `root_password` (VMware console only).
@@ -179,9 +184,17 @@ internal/netfetch/  the one HTTP client for downloads: https only, every redirec
 internal/timesync/  system.ntp_servers -> a systemd-timesyncd drop-in; clock sync
                     state (show system time; update checks need it)
 internal/ospkg/     OS package install/repack/restore for upgrades, reboot state
-internal/netdev/    VRF devices (vrf-<name>) and VLAN subinterfaces (parent.id):
-                    created at commit, re-synced every 10 s; owns only those
-                    (never mgmt/inside/outside/vrf-mgmt)
+internal/netdev/    VRF devices (vrf-<name>), bonds (all kind bond: active-backup,
+                    fail_over_mac active, made after VRFs, before VLANs) and VLAN
+                    subinterfaces (parent.id): created at commit, re-synced
+                    every 10 s; owns only those (never mgmt/inside/outside/
+                    vrf-mgmt); keeps every nicN no bond uses down and
+                    unenslaved; the compiler drops input on iifname "nic*"
+internal/nicnames/  names extra NICs nic3, nic4, ... (ngfwd -nic-link-dir)
+internal/lldp/      LLDP: config -> /etc/lldpd.d/sjb-os.conf, neighbours from
+                    lldpcli json0; lldpd's unit drop-in makes that file a
+                    start condition (it never runs otherwise) and runs -x, so
+                    snmpd (master agentx while LLDP is on) serves LLDP-MIB
 internal/frr/       BGP/OSPF: config -> frr.conf (goldens in testdata/, CI runs
                     vtysh -C on them), apply with reload, status readers
 internal/dhcp/      DHCP server: config -> Kea kea-dhcp4.conf (golden in testdata/,
