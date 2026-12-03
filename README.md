@@ -39,8 +39,8 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 ## The evidence
 
-- **Time:** 25 days of calendar time (2026-11-08 to 2026-12-02, 59
-  releases through 0.9.19-r01) and about 43.6 hours of Steve's active
+- **Time:** 26 days of calendar time (2026-11-08 to 2026-12-03, 60
+  releases through 0.9.19-r02) and about 43.85 hours of Steve's active
   time. The first milestone took nine days (to 0.9.9-r08, 38 releases)
   and 27.3 hours, of which 22.9 took it to its first full release
   (0.9.9-r03) and 0.6 went on TLS decryption (0.9.9-r04 to r06). The
@@ -84,7 +84,7 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
   `deploy/appliance/soak-test.sh` runs the appliance under continuous
   traffic, monitoring, commits and failures for a set time (20 minutes by
   default, 24 hours for the long run), recording resource use.
-- **Releases:** 59 through 2026-12-02 (0.9.19-r01); the 38 in the first
+- **Releases:** 60 through 2026-12-03 (0.9.19-r02); the 38 in the first
   nine days (through 0.9.9-r08) were each gated by the boot test. Since r08,
   version bumps and the r10 fix get the boot test, and other revisions
   run the tests that cover their change. The public history starts at
@@ -95,9 +95,9 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 | | Built the usual way (estimate) | Built with AI (from the record) |
 | --- | --- | --- |
-| Time to build | About 16 months | 25 days, Nov 8 to Dec 2, 2026 (to 0.9.19-r01) |
+| Time to build | About 16 months | 26 days, Nov 8 to Dec 3, 2026 (to 0.9.19-r02) |
 | People | One specialist, or about eight engineers | One person directing AI |
-| Human hours | 3,100 to 19,100 engineering hours | About 43.6 hours over those 25 days (27.3 in the first nine), estimated from the session transcripts |
+| Human hours | 3,100 to 19,100 engineering hours | About 43.85 hours over those 26 days (27.3 in the first nine), estimated from the session transcripts |
 | Cost | $460,000 to $1.8 million in salary and benefits | A $20/month Claude Pro plan ($760 of tokens at API list prices) |
 
 The left column is a model-based estimate; the right comes from the
