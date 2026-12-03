@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Boot the built appliance disk in QEMU with VMware's device models (pvscsi
-# disk, three vmxnet3 NICs) and check first boot end to end. No VMware needed.
+# disk, five vmxnet3 NICs: mgmt, inside, outside, and two extra NICs that
+# become nic3 and nic4, a bond's members, each on its own slirp network
+# with the same subnet) and check first boot end to end. No VMware needed.
 # QEMU's software emulation is slow on Apple Silicon; allow several minutes.
 #
 # Needs qemu-system-x86_64, sshpass, curl, python3, net-snmp's client tools
@@ -44,7 +46,11 @@ qemu-system-x86_64 -m 4096 -smp 2 -cpu max -display none -serial "file:$LOG" \
 	-netdev user,id=inside,restrict=on,net=10.99.0.0/24 \
 	-device vmxnet3,netdev=inside,addr=0x11 \
 	-netdev user,id=outside,net=10.98.0.0/24 \
-	-device vmxnet3,netdev=outside,addr=0x12 &
+	-device vmxnet3,netdev=outside,addr=0x12 \
+	-netdev user,id=bond3,net=10.97.0.0/24 \
+	-device vmxnet3,netdev=bond3,id=b3,addr=0x13 \
+	-netdev user,id=bond4,net=10.97.0.0/24 \
+	-device vmxnet3,netdev=bond4,id=b4,addr=0x14 &
 QEMU=$!
 TRAPD=sjb-boot-trapd-$$
 trap 'kill $QEMU ${SINK_PID:-} 2>/dev/null; docker rm -f $TRAPD >/dev/null 2>&1; rm -rf "$WORK"' EXIT
@@ -244,8 +250,14 @@ exit
 	# Roll back to the base image's version after a commit, then upgrade
 	# again: the rollback restores the config that was running at the
 	# upgrade (as a new revision), not the later one.
-	script=$'configure\nset application-group rbtest member [ youtube category:vpn ]\ncommit -m "boot test: before rollback to base"\nexit\nexit\n'
+	# The commit also makes a bond of the extra NICs and turns LLDP on:
+	# the rollback to a version without them (sjb-migrate undo) stops lldpd,
+	# removes its file and the bond, and leaves the members down.
+	for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' lldpd" 2>/dev/null) == installed ]] && break; sleep 2; done
+	script=$'configure\nset application-group rbtest member [ youtube category:vpn ]\nset bond lag1 members [ nic3 nic4 ]\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset lldp enabled on\ncommit -m "boot test: before rollback to base"\nexit\nexit\n'
 	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	for _ in $(seq 20); do [[ $(root_run systemctl is-active lldpd) == active ]] && break; sleep 1; done
+	pre="$(root_run 'cat /sys/class/net/lag1/bonding/slaves 2>&1') $(root_run systemctl is-active lldpd)"
 	before=$(root_run 'cat /var/lib/ngfw/running')
 	out=$(root_run fwctl upgrade rollback 2>&1)
 	act=
@@ -261,6 +273,11 @@ exit
 		$now == $((before + 1)) && $cfg != *rbtest* && $st == *running_revision* ]] &&
 		pass "rollback to $BASE: ngfwd starts on the config that was running at the upgrade (revision $now)" ||
 		fail "rollback to base $BASE: ngfwd $act, revisions $before -> $now: $out"
+	post=$(root_run 'systemctl is-active lldpd; ls /etc/lldpd.d/sjb-os.conf 2>&1; ip link show lag1 2>&1; for m in nic3 nic4; do ip -o link show $m; done')
+	[[ $pre == "nic3 nic4 active" && $post != active* && $post == *"sjb-os.conf: No such file"* && $post == *"lag1\" does not exist"* &&
+		$post != *master* && $(grep -cE 'nic[34]: <([^>]*,)?UP[,>]' <<<"$post") == 0 && $(grep -c '^[0-9]*: nic[34]:' <<<"$post") == 2 ]] &&
+		pass "rollback to $BASE: lldpd stopped and its file removed, bond lag1 removed, nic3 and nic4 down and free" ||
+		fail "bond/LLDP undo: before [$pre] after [$post]"
 	if [[ $(root_run 'test -e /etc/systemd/system/var-swap.swap && echo has') != has ]]; then
 		sw=$(root_run 'swapon --noheadings --show=NAME; ls /var/swap 2>&1; sysctl -n vm.swappiness')
 		[[ $sw != *"/var/swap "* && $sw != */var/swap$'\n'* && $sw == *"No such file"*60 ]] &&
@@ -325,6 +342,19 @@ REV0=$(root_run fwctl status | grep -o '"running_revision": [0-9]*' | grep -o '[
 names=$(root_run "ip -br link" | awk '{print $1}' | tr '\n' ' ')
 [[ $names == *mgmt* && $names == *inside* && $names == *outside* ]] &&
 	pass "NICs renamed: $names" || fail "NIC names: $names"
+# The two extra NICs (PCI 0x13, 0x14) are nic3 and nic4, kept by MAC in
+# .link files, and stay down while no bond uses them; the ruleset drops
+# input on nic*.
+x=$(root_run 'for m in nic3 nic4; do ip -o link show $m; grep -h -A1 "^\[Match\]" /etc/systemd/network/10-$m.link | grep MACAddress=; done; nft list chain inet ngfw input')
+[[ $(grep -c '^[0-9]*: nic[34]:' <<<"$x") == 2 && $(grep -cE 'nic[34]: <([^>]*,)?UP[,>]' <<<"$x") == 0 &&
+	$(grep -c '^MACAddress=' <<<"$x") == 2 && $x == *'iifname "nic*"'*drop* ]] &&
+	pass "extra NICs named nic3 and nic4 (by MAC in 10-nicN.link), kept down while unused; input on nic* dropped" ||
+	fail "extra NICs: ${x:0:600}"
+for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' lldpd" 2>/dev/null) == installed ]] && break; sleep 2; done
+lact=$(root_run systemctl is-active lldpd 2>&1)
+[[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' lldpd" 2>/dev/null) == installed && $lact != active && $(root_run 'ls /etc/lldpd.d/sjb-os.conf 2>&1') == *"No such file"* ]] &&
+	pass "lldpd installed ($(root_run "dpkg-query -W -f='\${Version}' lldpd")) and not running, with no config, until LLDP is turned on" ||
+	fail "lldpd before LLDP is on: $lact / $(root_run 'ls -l /etc/lldpd.d/ 2>&1')"
 root_run "ip -4 -br addr show inside" | grep -q 10.10.1.1/24 && pass "inside has 10.10.1.1/24" || fail "inside address"
 root_run "ip route show default" | grep -q "dev outside" && pass "default route via outside" || fail "default route: $(root_run ip route show default)"
 root_run "ip route show vrf vrf-mgmt default" | grep -q "dev mgmt" && pass "mgmt default route isolated in vrf-mgmt" || fail "mgmt vrf route"
@@ -1611,6 +1641,90 @@ CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' 
 n2=$(ui "$UI/ui/api/stats?window=1h" | grep -o '"samples":[0-9]*' | grep -o '[0-9]*$')
 [[ ${n2:-0} -ge ${n1:-1} ]] && pass "statistics survive an ngfwd restart ($n2 samples)" || fail "after restart: $n1 -> $n2 samples"
 
+# --- extra NICs: an active-backup bond, and LLDP (0.9.20) ---------------------------
+# nic3 and nic4 are on two slirp networks with the same subnet (10.97.0.0/24),
+# standing in for two port groups. Reachability: a TCP connection to the
+# slirp gateway (10.97.0.2), which slirp hands to this host's SSH_PORT, so
+# the appliance's own sshd answers. Failover: the QEMU monitor takes the
+# active member's link down.
+bond_tcp() { root_run "timeout 8 bash -c 'exec 3<>/dev/tcp/10.97.0.2/$SSH_PORT; head -c 7 <&3'" 2>/dev/null; }
+bond_show() { cli_run show interfaces 2>&1; }
+bond_metrics() { [[ -n ${pk:-} ]] && curl -sk -H "Authorization: Bearer $pk" "https://127.0.0.1:$API_PORT/metrics" | grep -E '^sjbos_(bond|lldp)_'; }
+# LLDP's neighbour: lldpd in a namespace across a veth from the firewall
+# (ll0), with its own config, socket and pid file.
+root_run 'set -e
+	ip netns add lldpn
+	ip link add ll0 type veth peer name llp; ip link set llp netns lldpn
+	ip link set ll0 up; ip -n lldpn link set lo up; ip -n lldpn link set llp up
+	printf "configure system hostname lldp-peer\nconfigure lldp portidsubtype ifname\n" >/root/bt-peer.conf
+	nohup ip netns exec lldpn unshare -m sh -c "mount -t tmpfs tmpfs /run && mkdir -p /run/lldpd && exec lldpd -d -k -u /root/bt-peer.socket -p /root/bt-peer.pid -O /root/bt-peer.conf -S \"bt peer switch\" -I llp" </dev/null >/root/bt-peer.log 2>&1 &' >/dev/null 2>&1
+script=$'configure\nset bond lag1 members [ nic3 nic4 ] primary nic3\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset zone lldpz\nset interface ll0 zone lldpz\nset lldp enabled on interfaces [ ll0 lag1 ]\ncommit -m "boot test: bond and lldp"\nexit\nexit\n'
+out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+for _ in $(seq 20); do [[ $(root_run 'cat /sys/class/net/lag1/bonding/active_slave 2>/dev/null') == nic3 ]] && break; sleep 1; done
+bt=$(bond_tcp)
+bi=$(root_run 'cat /sys/class/net/lag1/bonding/mode /sys/class/net/lag1/bonding/slaves /sys/class/net/lag1/bonding/active_slave; ip -4 -br addr show lag1; ip route get 10.97.0.2')
+sh=$(bond_show)
+[[ $out == *"committed revision"* && $bi == *"active-backup 1"*"nic3 nic4"*nic3*10.97.0.15/24*"dev lag1"* && $bt == SSH-2.0 ]] &&
+	pass "bond lag1 (active-backup, nic3 nic4): up with 10.97.0.15/24, nic3 active, traffic flows (TCP through the slirp gateway)" ||
+	fail "bond: ${out: -300} / $bi / tcp [$bt]"
+grep -q 'nic3 .*member of lag1, active, up' <<<"$sh" && grep -q 'nic4 .*member of lag1, backup, up' <<<"$sh" &&
+	pass "show interfaces: lag1 with nic3 active and nic4 backup" || fail "show interfaces bond: $(grep -E 'lag1|nic[34]' <<<"$sh")"
+qmon "set_link b3 off" >/dev/null
+for _ in $(seq 20); do [[ $(root_run 'cat /sys/class/net/lag1/bonding/active_slave') == nic4 ]] && break; sleep 1; done
+act=$(root_run 'cat /sys/class/net/lag1/bonding/active_slave')
+bt=$(bond_tcp)
+sh=$(bond_show)
+[[ $act == nic4 && $bt == SSH-2.0 ]] && grep -q 'nic3 .*backup, down' <<<"$sh" && grep -q 'nic4 .*member of lag1, active, up' <<<"$sh" &&
+	pass "failover: nic3's link down, nic4 active, traffic still flows; show interfaces agrees" ||
+	fail "failover: active=$act tcp=[$bt] $(grep -E 'lag1|nic[34]' <<<"$sh")"
+if [[ -n ${pk:-} ]]; then
+	bm=$(bond_metrics)
+	[[ $bm == *'sjbos_bond_member_up{bond="lag1",member="nic3"} 0'* && $bm == *'sjbos_bond_member_active{bond="lag1",member="nic4"} 1'* && $bm =~ sjbos_bond_failovers_total\{bond=\"lag1\"\}\ [1-9] ]] &&
+		pass "the scrape shows the failover: nic3 down, nic4 active, a failover counted" || fail "bond metrics: $bm"
+fi
+qmon "set_link b3 on" >/dev/null
+for _ in $(seq 20); do [[ $(root_run 'cat /sys/class/net/lag1/bonding/active_slave') == nic3 ]] && break; sleep 1; done
+act=$(root_run 'cat /sys/class/net/lag1/bonding/active_slave')
+bt=$(bond_tcp)
+[[ $act == nic3 && $bt == SSH-2.0 ]] && pass "nic3's link back: the primary (nic3) active again, traffic flows" || fail "failback: active=$act tcp=[$bt]"
+# LLDP: both sides hear each other (lldpcli update sends at once rather
+# than at the next 30 s interval).
+for _ in $(seq 20); do [[ $(root_run systemctl is-active lldpd) == active ]] && break; sleep 1; done
+sl=$(cli_run show lldp)
+[[ $sl == *"on, running"* && $sl == *ll0* && $sl == *nic3* && $sl == *nic4* && $(root_run 'cat /etc/lldpd.d/sjb-os.conf') == *"pattern ll0,nic3,nic4"* ]] &&
+	pass "LLDP on: lldpd runs with ngfwd's file, on ll0 and lag1's members (nic3, nic4)" || fail "show lldp: $sl / $(root_run 'cat /etc/lldpd.d/sjb-os.conf; systemctl status lldpd --no-pager | tail -5' 2>&1)"
+nb=
+for _ in $(seq 20); do
+	root_run 'lldpcli update; ip netns exec lldpn lldpcli -u /root/bt-peer.socket update' >/dev/null 2>&1
+	nb=$(cli_run show lldp neighbors)
+	grep -E '^ll0 ' <<<"$nb" | grep -q lldp-peer && break
+	sleep 3
+done
+grep -E '^ll0 ' <<<"$nb" | grep -q lldp-peer && grep -q llp <<<"$nb" &&
+	pass "show lldp neighbors: lldp-peer on ll0 (its port llp)" || fail "show lldp neighbors: $nb / $(root_run 'lldpcli show neighbors; cat /root/bt-peer.log' 2>&1 | tail -20)"
+pn=$(root_run 'ip netns exec lldpn lldpcli -u /root/bt-peer.socket show neighbors' 2>&1)
+[[ $pn == *"SysName:"*"$(root_run hostname)"* && $pn == *"SysDescr:"*"SJB-OS $(root_run cat /etc/ngfw-version)"* && $pn == *"PortID:"*ll0* ]] &&
+	pass "the neighbour hears the firewall: its hostname, SJB-OS $(root_run cat /etc/ngfw-version), port ll0" || fail "peer's neighbours: ${pn:0:600}"
+if [[ -n ${SNMP_A2:-} ]] && command -v snmpwalk >/dev/null; then
+	# LLDP-MIB through snmpd (lldpd as an AgentX subagent): lldpRemSysName.
+	lw=
+	for _ in $(seq 10); do
+		lw=$(snmpwalk -v3 -u bt-nms -l authPriv -a SHA-256 -A "$SNMP_A2" -x AES -X "$SNMP_P1" -t 3 -r 1 -On "127.0.0.1:$SNMP_PORT" .1.0.8802.1.1.2.1.4.1.1.9 2>&1)
+		[[ $lw == *lldp-peer* ]] && break
+		sleep 3
+	done
+	[[ $lw == *lldp-peer* ]] && pass "SNMP v3 walk of LLDP-MIB (lldpRemSysName) shows lldp-peer" || fail "LLDP-MIB walk: ${lw:0:300} / $(root_run 'grep -i agentx /etc/snmp/snmpd.conf; ls -l /var/agentx' 2>&1)"
+fi
+if [[ -n ${pk:-} ]]; then
+	lm=
+	for _ in $(seq 15); do lm=$(bond_metrics); [[ $lm == *'sjbos_lldp_neighbors{interface="ll0"} 1'* ]] && break; sleep 3; done
+	[[ $lm == *'sjbos_lldp_neighbors{interface="ll0"} 1'* ]] && pass "the scrape counts the LLDP neighbour on ll0" || fail "lldp metrics: $lm"
+fi
+# ngfwd polls the neighbours every 30 s.
+for _ in $(seq 15); do [[ $(root_run "journalctl -u ngfwd -b --no-pager -o cat | grep -c 'LLDP neighbour heard.*lldp-peer'") -ge 1 ]] && break; sleep 3; done
+[[ $(root_run "journalctl -u ngfwd -b --no-pager -o cat | grep -c 'LLDP neighbour heard.*lldp-peer'") -ge 1 ]] &&
+	pass "ngfwd logged the new LLDP neighbour" || fail "no 'LLDP neighbour heard' in ngfwd's log"
+
 # --- SNMP across a reboot, then off (M-04) -----------------------------------------
 # SNMP is still on from the IPS section (with the rotated passphrase). After
 # a reboot the ruleset must be in place before snmpd listens, and snmpd must
@@ -1629,6 +1743,12 @@ if [[ -n ${SNMP_A2:-} ]] && command -v snmpget >/dev/null; then
 	[[ $(root_run systemctl is-active snmpd) == active && $vrf == vrf-mgmt && ${ngfwd_up:-0} -gt 0 && ${snmpd_up:-0} -gt ${ngfwd_up:-0} && $rb == *STRING* ]] &&
 		pass "after a reboot: ngfwd (ruleset) up before snmpd, snmpd in the management VRF, v3 polls answered" ||
 		fail "snmp after reboot: active=$(root_run systemctl is-active snmpd) vrf=$vrf ngfwd=$ngfwd_up snmpd=$snmpd_up poll=$rb"
+	# The bond and LLDP come back on their own (ll0 went with the reboot).
+	for _ in $(seq 20); do [[ $(root_run 'cat /sys/class/net/lag1/bonding/active_slave 2>/dev/null') == nic3 && $(root_run systemctl is-active lldpd) == active ]] && break; sleep 1; done
+	bt=$(bond_tcp)
+	[[ $(root_run 'cat /sys/class/net/lag1/bonding/active_slave 2>&1') == nic3 && $(root_run systemctl is-active lldpd) == active && $bt == SSH-2.0 ]] &&
+		pass "after the reboot: bond lag1 back with nic3 active and traffic flowing; lldpd running" ||
+		fail "bond/LLDP after reboot: $(root_run 'cat /sys/class/net/lag1/bonding/slaves /sys/class/net/lag1/bonding/active_slave; systemctl is-active lldpd' 2>&1) tcp=[$bt]"
 	login=$(curl -sk -c "$JAR" -H 'Content-Type: application/json' -d "{\"user\":\"$ADMIN\",\"password\":\"$PW\"}" "$UI/ui/api/login")
 	CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' <<<"$login" 2>/dev/null)
 	script=$'configure\nset snmp enabled off\ncommit -m "boot test: snmp off"\nexit\nexit\n'
@@ -1638,6 +1758,17 @@ if [[ -n ${SNMP_A2:-} ]] && command -v snmpget >/dev/null; then
 	[[ $(root_run systemctl is-active snmpd) != active && $(root_run 'ls /etc/snmp/snmpd.conf /run/sjb-os/metrics.json 2>&1') == *"No such file"*"No such file"* && $off != *STRING* ]] &&
 		pass "SNMP off: snmpd stopped, its config and the snapshot removed, polls unanswered" || fail "snmp off: $(root_run 'systemctl is-active snmpd; ls /etc/snmp /run/sjb-os' 2>&1) / $off"
 fi
+
+# Bond and LLDP off: lldpd stops and its file goes; the members are released
+# and kept down.
+root_run 'ip netns pids lldpn 2>/dev/null | xargs -r kill; ip netns del lldpn; ip link del ll0; rm -f /root/bt-peer.*' >/dev/null 2>&1
+script=$'configure\nset lldp enabled off\ndelete interface ll0\ndelete interface lag1\ndelete bond lag1\ndelete zone lldpz\ndelete zone bondz\ncommit -m "boot test: bond and lldp off"\nexit\nexit\n'
+out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+for _ in $(seq 20); do [[ $(root_run 'ip link show lag1 2>&1') == *"does not exist"* && $(root_run systemctl is-active lldpd) != active ]] && break; sleep 1; done
+post=$(root_run 'systemctl is-active lldpd; ls /etc/lldpd.d/sjb-os.conf 2>&1; ip link show lag1 2>&1; for m in nic3 nic4; do ip -o link show $m; done')
+[[ $out == *"committed revision"* && $post != active* && $post == *"sjb-os.conf: No such file"* && $post == *"does not exist"* && $post != *master* &&
+	$(grep -cE 'nic[34]: <([^>]*,)?UP[,>]' <<<"$post") == 0 && $(cli_run show lldp) == *"LLDP:"*off* ]] &&
+	pass "bond and LLDP removed: lldpd stopped, its file gone, lag1 gone, nic3 and nic4 down and free" || fail "bond/LLDP off: ${out: -300} / $post"
 
 # The running revision before the upgrades (after the SNMP-off commit above).
 REV_BEFORE=$(root_run fwctl status | grep -o '"running_revision": [0-9]*' | grep -o '[0-9]*$')
