@@ -162,13 +162,27 @@ func TestStartDefersApplying(t *testing.T) {
 	if got := strings.Join(f.calls, "; "); got != "reload; reconfigure outside" {
 		t.Fatalf("periodic pass calls: %q", got)
 	}
-	if st[0].Applied {
+	// Just reconfigured, the address briefly gone (conflict detection):
+	// "being applied", not the conflict wording.
+	if st[0].Applied || !strings.Contains(st[0].Error, "being applied") {
 		t.Fatalf("state: %+v", st[0])
 	}
+	// The next pass sees the address back: applied, nothing run again.
 	f.calls = nil
-	n.Sync(want, Background)
+	f.addrs["outside"] = "192.168.1.20/24"
+	st, _ = n.Sync(want, Background)
 	if len(f.calls) != 0 {
 		t.Fatalf("applied twice: %q", f.calls)
+	}
+	if !st[0].Applied || st[0].Error != "" {
+		t.Fatalf("next pass: %+v", st[0])
+	}
+	// Still missing a pass later, with nothing reconfigured: the conflict
+	// wording.
+	delete(f.addrs, "outside")
+	st, _ = n.Sync(want, Background)
+	if st[0].Applied || !strings.Contains(st[0].Error, "another device") {
+		t.Fatalf("missing later: %+v", st[0])
 	}
 }
 

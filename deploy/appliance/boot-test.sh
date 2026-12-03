@@ -606,7 +606,7 @@ first=$(root_run "ip -4 route show default" | head -1)
 [[ $out == *"committed revision"* && $oa == "10.98.0.50/24 " && $first == *"via 10.98.0.2 dev outside proto sjb"* ]] &&
 	pass "configured outside address replaces DHCP, with its default route" || fail "static outside: addr=[$oa] default=[$first] out=${out: -300}"
 si=$(cli_run show interfaces)
-[[ $si == *"10.98.0.50/24"*applied* ]] && pass "show interfaces lists the configured address as applied" || fail "show interfaces: $si"
+grep -Eq '^[[:space:]]*outside[[:space:]]+10\.98\.0\.50/24[[:space:]]+applied[[:space:]]*$' <<<"$si" && pass "show interfaces lists the configured address as applied" || fail "show interfaces: $si"
 ov=$(root_run cat /etc/systemd/network/10-outside-sjb.network)
 cli_run ping 10.98.0.2 1 >/dev/null 2>&1 # make an ARP entry for the gateway
 arp=$(cli_run show arp outside)
@@ -623,13 +623,17 @@ root_run systemctl restart ngfwd && act=$(root_run systemctl is-active ngfwd)
 # detection takes several seconds (longer under emulation), and the state
 # ngfwd reports comes from its next pass: allow two minutes (one was too
 # tight twice, with the address already on the interface).
+# Judge outside's own row of the configured addresses: the whole output
+# also lists the kernel's addresses and inside's "applied" (a match across
+# the two let this loop end at once while outside still said NOT APPLIED).
+outside_applied() { grep -Eq '^[[:space:]]*outside[[:space:]]+10\.98\.0\.50/24[[:space:]]+applied[[:space:]]*$' <<<"$1"; }
 for _ in $(seq 60); do
 	sleep 2
 	ov=$(root_run cat /etc/systemd/network/10-outside-sjb.network)
 	si=$(cli_run show interfaces)
-	[[ $ov == *DuplicateAddressDetection* && $si == *"10.98.0.50/24"*applied* ]] && break
+	[[ $ov == *DuplicateAddressDetection* ]] && outside_applied "$si" && break
 done
-[[ $act == active && $ov == *DuplicateAddressDetection* && $si == *"10.98.0.50/24"*applied* && $si != *"NOT APPLIED"* ]] &&
+[[ $act == active && $ov == *DuplicateAddressDetection* ]] && outside_applied "$si" &&
 	pass "ngfwd restarts promptly over an older-format override, then applies the new one" || fail "restart over old override: active=$act si=$si ov=$ov"
 # The restart ended the web UI session: log in again.
 login=$(curl -sk -c "$JAR" -H 'Content-Type: application/json' -d "{\"user\":\"$ADMIN\",\"password\":\"$PW\"}" "$UI/ui/api/login")

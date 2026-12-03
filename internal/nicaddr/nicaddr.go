@@ -245,7 +245,10 @@ func (n *Networkd) Sync(want map[string]string, mode Mode) ([]State, error) {
 			}
 		default:
 			st.Applied = n.waitAddr(nic, st.Address, mode == Commit && slices.Contains(redo, nic))
-			if !st.Applied && n.pending[nic] {
+			// Just reconfigured on this pass (and not waited for): networkd's
+			// conflict detection takes the address off for a few seconds, so
+			// it is being applied, not missing; the next pass (10 s) tells.
+			if !st.Applied && (n.pending[nic] || slices.Contains(redo, nic)) {
 				st.Error = "being applied (networkd reconfigures it within seconds)"
 			} else if !st.Applied {
 				st.Error = "networkd hasn't put the address on the interface yet; if it persists, another device may be using it (see journalctl -u systemd-networkd)"
