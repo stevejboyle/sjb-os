@@ -535,10 +535,19 @@ func (d *Daemon) syncRoutesLocked() []string {
 // after an interface came up or networkd reconfigured it). ngfwd calls it
 // periodically.
 func (d *Daemon) ReconcileRoutes() {
+	// During a rollback, sjb-migrate undo removes bonds and stops lldpd
+	// for a target that doesn't know them, while this ngfwd still runs:
+	// don't put them back (the older ngfwd takes over in a moment).
+	rollingBack := false
+	if o, busy := d.upgradeBusy(); busy && o != nil && (o.Op == "rollback" || o.Op == "an upgrade or rollback") {
+		rollingBack = true
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	before := installedCount(d.routeStates)
-	d.syncNetLocked(nicaddr.Background)
+	if !rollingBack {
+		d.syncNetLocked(nicaddr.Background)
+	}
 	warn := d.syncRoutesLocked()
 	if w := d.syncFRRLocked(); len(w) > 0 && d.frr.Available() {
 		d.log.Warn(w[0])
@@ -547,7 +556,9 @@ func (d *Daemon) ReconcileRoutes() {
 	d.syncIPSLocked()
 	d.syncDecryptLocked(false)
 	d.syncSNMPLocked(false)
-	d.syncLLDPLocked(false) // problems show in show lldp, not every 10 s in the log
+	if !rollingBack {
+		d.syncLLDPLocked(false) // problems show in show lldp, not every 10 s in the log
+	}
 	if after := installedCount(d.routeStates); after != before {
 		d.log.Info("static routes", "installed", after, "configured", len(d.wantRoutes), "problems", warn)
 	}

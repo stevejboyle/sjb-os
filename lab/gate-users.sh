@@ -160,12 +160,19 @@ check "disabled alice: out of sjbadm" bash -c '! id -nG alice | grep -qw sjbadm'
 check "disabled alice: refused" bash -c "! runuser -u alice -- $BIN/fwctl -socket $SOCK status"
 
 cli request user set alice disabled no >/dev/null
+# A bond and LLDP as 0.9.20-r01 leaves them, for the undo below.
+ip link add nic3 type dummy && ip link add nic4 type dummy && ip link add lag1 type bond mode active-backup miimon 100 \
+	&& ip link set nic3 master lag1 && ip link set nic4 master lag1 && ip link set lag1 up || fail "setting up a bond to undo"
+mkdir -p /etc/lldpd.d && echo "configure lldp status rx-and-tx" >/etc/lldpd.d/sjb-os.conf
 migrate undo 0.9.9-r08 >/tmp/undo.log 2>&1 || fail "sjb-migrate undo: $(cat /tmp/undo.log)"
 check "undo: bob locked for the old version" bash -c '[[ $(passwd -S bob | cut -d" " -f2) == L ]] && ! id -nG bob | grep -qw sjbadm'
 check "undo: admin's keys back in its home" grep -q "admin@deploy" /home/admin/.ssh/authorized_keys
 check "undo: PAM back to Debian's" bash -c 'grep -qx "@include common-auth" /etc/pam.d/sshd && grep -qx "@include common-auth" /etc/pam.d/login && [[ ! -e /etc/pam.d/sjb-auth ]]'
 check "undo: admin's web password still in the old file" grep -q '^admin pbkdf2-sha256' /etc/ngfw/web-users
 check "undo: swap file removed for the old version" test ! -e /var/swap
+check "undo: bond removed for the old version" bash -c '! ip link show lag1 >/dev/null 2>&1'
+check "undo: former members down and free" bash -c 'for m in nic3 nic4; do ip -o link show $m | grep -q "state DOWN" && ! ip -o link show $m | grep -q master || exit 1; done'
+check "undo: LLDP config removed" test ! -e /etc/lldpd.d/sjb-os.conf
 
 stop_ngfwd
 start_ngfwd

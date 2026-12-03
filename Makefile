@@ -64,7 +64,7 @@ lab-gate-geo:
 # PAM, so it runs in a throwaway container (Docker; Linux binaries in bin/).
 lab-gate-users:
 	docker run --rm --privileged -v "$$PWD":/src:ro -w /src debian:trixie bash -c \
-	  'apt-get update -qq && apt-get install -y -qq openssh-server pamtester procps >/dev/null && ./lab/gate-users.sh'
+	  'apt-get update -qq && apt-get install -y -qq openssh-server pamtester procps iproute2 >/dev/null && ./lab/gate-users.sh'
 
 
 clean:

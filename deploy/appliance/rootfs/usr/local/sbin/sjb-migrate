@@ -28,6 +28,9 @@ SWAP=/var/swap
 # rebuilds its rules file and has Suricata reload it live (as on every
 # upgrade), so a rollback to it can leave the IPS running.
 IPS_KEEP_VERSION=0.9.12-r02
+# First version with LLDP (lldpd, run only with ngfwd's /etc/lldpd.d/sjb-os.conf)
+# and bonds of extra NICs (nic3, nic4, ...), which ngfwd creates.
+LLDP_BOND_VERSION=0.9.20-r01
 FAILLOCK="deny=5 unlock_time=900"
 log() { echo "sjb-migrate: $*"; }
 
@@ -326,6 +329,28 @@ undo() {
 		rm -f /etc/snmp/snmpd.conf /run/sjb-os/metrics.json
 		sed -i '/^usmUser /d' /var/lib/snmp/snmpd.conf 2>/dev/null || true
 		log "SNMP agent stopped and its config removed for $target"
+	fi
+	# Before LLDP and bonds: stop lldpd and remove ngfwd's file (the
+	# rollback removes the package and our unit drop-in), and delete the
+	# bonds ngfwd made, leaving their members down. Older versions don't
+	# manage nic3, nic4, ...: their .link files only keep the names, and no
+	# networkd file brings them up.
+	if version_lt "$target" "$LLDP_BOND_VERSION"; then
+		if [[ -e /etc/lldpd.d/sjb-os.conf ]] || systemctl -q is-active lldpd 2>/dev/null; then
+			systemctl stop lldpd 2>/dev/null || true
+			rm -f /etc/lldpd.d/sjb-os.conf
+			log "LLDP stopped and its config removed for $target"
+		fi
+		local bond m
+		for bond in $(ip -o link show type bond 2>/dev/null | awk -F': ' '{sub(/@.*/, "", $2); print $2}'); do
+			for m in $(cat /sys/class/net/"$bond"/bonding/slaves 2>/dev/null); do
+				ip link set "$m" nomaster 2>/dev/null; ip link set "$m" down 2>/dev/null
+			done
+			ip link del "$bond" 2>/dev/null && log "bond $bond removed for $target"
+		done
+		for m in $(ls /sys/class/net 2>/dev/null | grep -E '^nic[0-9]+$'); do
+			ip link set "$m" down 2>/dev/null || true
+		done
 	fi
 	# Before the swap file: turn it off and remove it (the rollback removes
 	# its unit and sysctl file), and put the kernel's default swappiness back.
