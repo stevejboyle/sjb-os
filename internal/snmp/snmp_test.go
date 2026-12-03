@@ -245,6 +245,15 @@ func TestPass(t *testing.T) {
 		}
 	}
 
+	// The tables' index columns (column 1) are not-accessible: not served.
+	for k := range v {
+		for _, tbl := range []string{".10", ".11", ".12", ".13", ".14", ".15"} {
+			if strings.HasPrefix(k, tbl+".1.1.") {
+				t.Errorf("index column served: %s", k)
+			}
+		}
+	}
+
 	// A stale snapshot reads as ngfwd down, and only that service row.
 	v = walk(now.Add(5 * time.Minute))
 	if v[".1.4.0"] != "integer 0" || v[".10.1.2.1"] != "string ngfwd" || v[".10.1.5.1"] != "integer 1" || v[".10.1.2.2"] != "" {

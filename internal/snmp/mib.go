@@ -192,17 +192,17 @@ func Objects(s metrics.Snapshot, ok bool, age time.Duration) []varbind {
 		// ngfwd isn't saving snapshots: say so, whatever the old one said.
 		services = []metrics.Service{{Name: "ngfwd", Up: false, Used: true}}
 	}
+	// Column 1 of every table is its index (not-accessible: it is the row's
+	// number in the OID), so the columns served start at 2.
 	table := func(rel string, rows int, cols []func(i int) (string, string)) {
 		for c, col := range cols {
 			for i := 0; i < rows; i++ {
 				typ, val := col(i)
-				add(fmt.Sprintf("%s.1.%d.%d", rel, c+1, i+1), typ, val)
+				add(fmt.Sprintf("%s.1.%d.%d", rel, c+2, i+1), typ, val)
 			}
 		}
 	}
-	idx := func(i int) (string, string) { return "integer", strconv.Itoa(i + 1) }
 	table(oidServiceTable, len(services), []func(int) (string, string){
-		idx,
 		func(i int) (string, string) { return "string", cleanString(services[i].Name) },
 		func(i int) (string, string) { return "integer", b2i(services[i].Up) },
 		func(i int) (string, string) { return "integer", b2i(services[i].Used) },
@@ -211,14 +211,12 @@ func Objects(s metrics.Snapshot, ok bool, age time.Duration) []varbind {
 		},
 	})
 	table(oidRuleTable, len(s.Rules), []func(int) (string, string){
-		idx,
 		func(i int) (string, string) { return "string", cleanString(s.Rules[i].Name) },
 		func(i int) (string, string) { return "string", s.Rules[i].Action },
 		func(i int) (string, string) { return "counter64", strconv.FormatUint(s.Rules[i].Packets, 10) },
 		func(i int) (string, string) { return "counter64", strconv.FormatUint(s.Rules[i].Bytes, 10) },
 	})
 	table(oidNATTable, len(s.NAT), []func(int) (string, string){
-		idx,
 		func(i int) (string, string) { return "string", cleanString(s.NAT[i].Name) },
 		func(i int) (string, string) { return "string", s.NAT[i].Type },
 		func(i int) (string, string) { return "counter64", strconv.FormatUint(s.NAT[i].Hits, 10) },
@@ -226,7 +224,6 @@ func Objects(s metrics.Snapshot, ok bool, age time.Duration) []varbind {
 		func(i int) (string, string) { return "counter64", strconv.FormatUint(s.NAT[i].Hairpin, 10) },
 	})
 	table(oidLogTable, len(s.LogServers), []func(int) (string, string){
-		idx,
 		func(i int) (string, string) { return "string", cleanString(s.LogServers[i].Name) },
 		func(i int) (string, string) { return "integer", b2i(s.LogServers[i].Connected) },
 		func(i int) (string, string) { return "counter64", strconv.FormatUint(s.LogServers[i].Sent, 10) },
@@ -234,7 +231,6 @@ func Objects(s metrics.Snapshot, ok bool, age time.Duration) []varbind {
 		func(i int) (string, string) { return "gauge", strconv.Itoa(max(s.LogServers[i].Queued, 0)) },
 	})
 	table(oidThreatTable, len(s.Threats), []func(int) (string, string){
-		idx,
 		func(i int) (string, string) { return "string", s.Threats[i].Severity },
 		func(i int) (string, string) { return "counter64", strconv.FormatUint(s.Threats[i].Blocked, 10) },
 		func(i int) (string, string) { return "counter64", strconv.FormatUint(s.Threats[i].Alerted, 10) },
@@ -244,7 +240,6 @@ func Objects(s metrics.Snapshot, ok bool, age time.Duration) []varbind {
 		secs = metrics.Sections
 	}
 	table(oidCollectTable, len(secs), []func(int) (string, string){
-		idx,
 		func(i int) (string, string) { return "string", secs[i] },
 		func(i int) (string, string) {
 			st := s.Sections[secs[i]].State

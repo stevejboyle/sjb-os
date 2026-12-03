@@ -8,19 +8,23 @@ IMPORTS
     MODULE-IDENTITY, OBJECT-TYPE, Integer32, Gauge32, Counter64, TimeTicks,
     enterprises
         FROM SNMPv2-SMI
-    TruthValue, DisplayString
+    DisplayString
         FROM SNMPv2-TC
     MODULE-COMPLIANCE, OBJECT-GROUP
         FROM SNMPv2-CONF;
 
 sjbOS MODULE-IDENTITY
-    LAST-UPDATED "202612020000Z"
+    LAST-UPDATED "202612030000Z"
     ORGANIZATION "SJB Consulting"
     CONTACT-INFO "https://github.com/stevejboyle/sjb-os"
     DESCRIPTION
         "SJB-OS, an experimental firewall appliance for isolated lab
         use: services, configuration, sessions, security rules, NAT,
         the IPS, TLS decryption and log forwarding."
+    REVISION "202612030000Z"
+    DESCRIPTION "The tables' index columns are not-accessible, as SMIv2
+        wants (the row number is in the OID); an unused import removed
+        (SJB-OS 0.9.19-r02)."
     REVISION "202612020000Z"
     DESCRIPTION "Moved to SJB Consulting's IANA Private Enterprise
         Number: sjbOS is now 1.3.6.1.4.1.67878.1 (SJB-OS 0.9.19-r01).
@@ -178,7 +182,7 @@ sjbServiceEntry OBJECT-TYPE
 SjbServiceEntry ::= SEQUENCE { sjbServiceIndex Integer32, sjbServiceName DisplayString,
     sjbServiceUp Integer32, sjbServiceUsed Integer32, sjbServiceFault Integer32 }
 sjbServiceIndex OBJECT-TYPE
-    SYNTAX Integer32 (1..2147483647) MAX-ACCESS read-only STATUS current
+    SYNTAX Integer32 (1..2147483647) MAX-ACCESS not-accessible STATUS current
     DESCRIPTION "Row number." ::= { sjbServiceEntry 1 }
 sjbServiceName OBJECT-TYPE
     SYNTAX DisplayString MAX-ACCESS read-only STATUS current
@@ -208,7 +212,7 @@ sjbRuleEntry OBJECT-TYPE
 SjbRuleEntry ::= SEQUENCE { sjbRuleIndex Integer32, sjbRuleName DisplayString,
     sjbRuleAction DisplayString, sjbRulePackets Counter64, sjbRuleBytes Counter64 }
 sjbRuleIndex OBJECT-TYPE
-    SYNTAX Integer32 (1..2147483647) MAX-ACCESS read-only STATUS current
+    SYNTAX Integer32 (1..2147483647) MAX-ACCESS not-accessible STATUS current
     DESCRIPTION "Position (the last row is the default deny)."
     ::= { sjbRuleEntry 1 }
 sjbRuleName OBJECT-TYPE
@@ -237,7 +241,7 @@ sjbNatEntry OBJECT-TYPE
 SjbNatEntry ::= SEQUENCE { sjbNatIndex Integer32, sjbNatName DisplayString, sjbNatType DisplayString,
     sjbNatHits Counter64, sjbNatOutHits Counter64, sjbNatHairpin Counter64 }
 sjbNatIndex OBJECT-TYPE
-    SYNTAX Integer32 (1..2147483647) MAX-ACCESS read-only STATUS current
+    SYNTAX Integer32 (1..2147483647) MAX-ACCESS not-accessible STATUS current
     DESCRIPTION "Position." ::= { sjbNatEntry 1 }
 sjbNatName OBJECT-TYPE
     SYNTAX DisplayString MAX-ACCESS read-only STATUS current
@@ -269,7 +273,7 @@ SjbLogServerEntry ::= SEQUENCE { sjbLogServerIndex Integer32, sjbLogServerName D
     sjbLogServerConnected Integer32, sjbLogServerSent Counter64, sjbLogServerDropped Counter64,
     sjbLogServerQueued Gauge32 }
 sjbLogServerIndex OBJECT-TYPE
-    SYNTAX Integer32 (1..2147483647) MAX-ACCESS read-only STATUS current
+    SYNTAX Integer32 (1..2147483647) MAX-ACCESS not-accessible STATUS current
     DESCRIPTION "Position." ::= { sjbLogServerEntry 1 }
 sjbLogServerName OBJECT-TYPE
     SYNTAX DisplayString MAX-ACCESS read-only STATUS current
@@ -299,7 +303,7 @@ sjbThreatEntry OBJECT-TYPE
 SjbThreatEntry ::= SEQUENCE { sjbThreatIndex Integer32, sjbThreatSeverity DisplayString,
     sjbThreatBlocked Counter64, sjbThreatAlerted Counter64 }
 sjbThreatIndex OBJECT-TYPE
-    SYNTAX Integer32 (1..4) MAX-ACCESS read-only STATUS current
+    SYNTAX Integer32 (1..4) MAX-ACCESS not-accessible STATUS current
     DESCRIPTION "1 critical, 2 major, 3 minor, 4 informational."
     ::= { sjbThreatEntry 1 }
 sjbThreatSeverity OBJECT-TYPE
@@ -324,7 +328,7 @@ sjbCollectionEntry OBJECT-TYPE
 SjbCollectionEntry ::= SEQUENCE { sjbCollectionIndex Integer32, sjbCollectionSection DisplayString,
     sjbCollectionState INTEGER, sjbCollectionAge Integer32 }
 sjbCollectionIndex OBJECT-TYPE
-    SYNTAX Integer32 (1..2147483647) MAX-ACCESS read-only STATUS current
+    SYNTAX Integer32 (1..2147483647) MAX-ACCESS not-accessible STATUS current
     DESCRIPTION "Row number." ::= { sjbCollectionEntry 1 }
 sjbCollectionSection OBJECT-TYPE
     SYNTAX DisplayString MAX-ACCESS read-only STATUS current
@@ -353,21 +357,22 @@ sjbCompliance MODULE-COMPLIANCE
     ::= { sjbConformance 1 }
 
 sjbGroup OBJECT-GROUP
-    OBJECTS { sjbVersion, sjbHostname, sjbSnapshotAge, sjbNgfwdUp, sjbUptime,
-        sjbRebootRequired, sjbOsPackagesState, sjbOsPackagesPending,
-        sjbRunningRevision, sjbUncommitted, sjbLastCommitOK, sjbRecovery, sjbLastCommitNote,
-        sjbSessionCount, sjbSessionMax,
-        sjbIpsState, sjbIpsUp, sjbIpsSignaturesLoaded, sjbIpsQueueDropped,
+    OBJECTS { sjbVersion, sjbHostname, sjbSnapshotAge, sjbNgfwdUp,
+        sjbUptime, sjbRebootRequired, sjbOsPackagesState,
+        sjbOsPackagesPending, sjbRunningRevision, sjbUncommitted,
+        sjbLastCommitOK, sjbRecovery, sjbLastCommitNote,
+        sjbSessionCount, sjbSessionMax, sjbIpsState, sjbIpsUp,
+        sjbIpsSignaturesLoaded, sjbIpsQueueDropped,
         sjbIpsExceptionsActive, sjbIpsExceptionsInactive, sjbIpsFault,
         sjbDecryptionState, sjbDecryptionUp, sjbDecryptionActive,
-        sjbAppIdEnabled, sjbAppIdUp,
-        sjbServiceIndex, sjbServiceName, sjbServiceUp, sjbServiceUsed, sjbServiceFault,
-        sjbRuleIndex, sjbRuleName, sjbRuleAction, sjbRulePackets, sjbRuleBytes,
-        sjbNatIndex, sjbNatName, sjbNatType, sjbNatHits, sjbNatOutHits, sjbNatHairpin,
-        sjbLogServerIndex, sjbLogServerName, sjbLogServerConnected, sjbLogServerSent,
-        sjbLogServerDropped, sjbLogServerQueued,
-        sjbThreatIndex, sjbThreatSeverity, sjbThreatBlocked, sjbThreatAlerted,
-        sjbCollectionIndex, sjbCollectionSection, sjbCollectionState, sjbCollectionAge }
+        sjbAppIdEnabled, sjbAppIdUp, sjbServiceName, sjbServiceUp,
+        sjbServiceUsed, sjbServiceFault, sjbRuleName, sjbRuleAction,
+        sjbRulePackets, sjbRuleBytes, sjbNatName, sjbNatType,
+        sjbNatHits, sjbNatOutHits, sjbNatHairpin, sjbLogServerName,
+        sjbLogServerConnected, sjbLogServerSent, sjbLogServerDropped,
+        sjbLogServerQueued, sjbThreatSeverity, sjbThreatBlocked,
+        sjbThreatAlerted, sjbCollectionSection, sjbCollectionState,
+        sjbCollectionAge }
     STATUS current
     DESCRIPTION "Everything."
     ::= { sjbConformance 2 }
