@@ -584,9 +584,19 @@ the link itself.
 - With the SNMP agent on, the standard LLDP-MIB (`1.0.8802.1.1.2`) serves
   the same neighbours and the local system.
 - **On ESXi**, the virtual switch must pass LLDP frames through to the VM;
-  one that runs LLDP discovery itself may keep them. If `show lldp
-  neighbors` stays empty, check the virtual switch's discovery settings
-  first, then that the physical switch sends LLDP on that port.
+  one that runs LLDP discovery itself may keep them. Tested on a
+  distributed switch with 0.9.20-r01: the physical switch heard the
+  firewall on both inside and outside, and the firewall heard the switch
+  on inside.
+- **Port groups with a VLAN ID only send.** Switches send LLDP untagged,
+  and a port group set to one VLAN ID delivers only that VLAN's frames, so
+  the firewall announces itself through it but hears nothing back. To see
+  neighbours, use a trunk port group (VLAN trunking, as for VLAN
+  subinterfaces) or one with no VLAN. The firewall's own frames go out
+  either way.
+- If `show lldp neighbors` stays empty, check the port group's VLAN
+  setting and the virtual switch's discovery settings first, then that the
+  physical switch sends LLDP on that port.
 - LLDP runs in lldpd (Debian's package, shipped with the release), which
   runs only while LLDP is on. Upgrades install it in the background, so
   `show lldp` may say "isn't installed yet" for a minute after an upgrade.
