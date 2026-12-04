@@ -1756,10 +1756,13 @@ if [[ -n ${SNMP_A2:-} ]] && command -v snmpget >/dev/null; then
 	CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' <<<"$login" 2>/dev/null)
 	script=$'configure\nset snmp enabled off\ncommit -m "boot test: snmp off"\nexit\nexit\n'
 	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
-	for _ in $(seq 20); do [[ $(root_run 'ls /etc/snmp/snmpd.conf /run/sjb-os/metrics.json 2>&1') == *"No such file"*"No such file"* && $(root_run systemctl is-active snmpd) != active ]] && break; sleep 1; done
+	# Wait for inactive, not just "not active": a stop can take up to the
+	# unit's 10 s, and snmpd still answers while it is deactivating.
+	stopped=
+	for i in $(seq 30); do [[ $(root_run 'ls /etc/snmp/snmpd.conf /run/sjb-os/metrics.json 2>&1') == *"No such file"*"No such file"* && $(root_run systemctl is-active snmpd) =~ ^(inactive|failed)$ ]] && { stopped=$i; break; }; sleep 1; done
 	off=$(snmpget -v3 -u bt-nms -l authPriv -a SHA-256 -A "$SNMP_A2" -x AES -X "$SNMP_P1" -t 2 -r 0 -On "127.0.0.1:$SNMP_PORT" .1.3.6.1.2.1.1.5.0 2>&1)
-	[[ $(root_run systemctl is-active snmpd) != active && $(root_run 'ls /etc/snmp/snmpd.conf /run/sjb-os/metrics.json 2>&1') == *"No such file"*"No such file"* && $off != *STRING* ]] &&
-		pass "SNMP off: snmpd stopped, its config and the snapshot removed, polls unanswered" || fail "snmp off: $(root_run 'systemctl is-active snmpd; ls /etc/snmp /run/sjb-os' 2>&1) / $off"
+	[[ -n $stopped && $(root_run 'ls /etc/snmp/snmpd.conf /run/sjb-os/metrics.json 2>&1') == *"No such file"*"No such file"* && $off != *STRING* ]] &&
+		pass "SNMP off: snmpd stopped (inactive within ${stopped} s), its config and the snapshot removed, polls unanswered" || fail "snmp off: $(root_run 'systemctl is-active snmpd; ls /etc/snmp /run/sjb-os' 2>&1) / $off"
 fi
 
 # Bond and LLDP off: lldpd stops and its file goes; the members are released
