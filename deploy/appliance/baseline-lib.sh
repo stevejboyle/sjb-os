@@ -23,7 +23,10 @@ run_load() {
 	r 'rm -f /root/load.json /root/load.log /root/install.t0 /root/install.t1' || { bad "$m: can't reach the appliance"; return 1; }
 	rm -f "$OUT/load-$m.json" "$OUT/summary-$m.json"
 	r 'cat /proc/net/netfilter/nfnetlink_queue; conntrack -S 2>/dev/null' >"$OUT/counters-$m-before.txt" 2>&1
-	r 'nohup bash /root/sample.sh > /root/samples.txt 2>&1 &'
+	# One sampler at a time. (Matching "sjb-baseline-sample" never worked: that
+	# is a comment in the script, not in its command line, so every chunk of a
+	# soak left one more sampler running.) Its PID is kept in /root/sample.pid.
+	r 'kill $(cat /root/sample.pid 2>/dev/null) 2>/dev/null; nohup bash /root/sample.sh > /root/samples.txt 2>&1 & echo $! > /root/sample.pid'
 	r "nohup ip netns exec blc python3 /root/baseline-traffic.py load 10.88.0.2 /run/sjb-baseline/clients.pem $s $CONC $BULK_MB /root/load.json > /root/load.log 2>&1 &"
 	if [[ -n $at ]]; then
 		sleep "$at"
@@ -44,7 +47,7 @@ run_load() {
 		tlsd_state >"$OUT/tlsd-after.txt"
 	fi
 	while r 'pgrep -f "[b]aseline-traffic.py load" >/dev/null'; do sleep 5; done
-	r 'pkill -f "[s]jb-baseline-sample"; true'
+	r 'kill $(cat /root/sample.pid 2>/dev/null) 2>/dev/null; rm -f /root/sample.pid; true'
 	r 'cat /root/samples.txt' >"$OUT/samples-$m.txt"
 	r 'cat /proc/net/netfilter/nfnetlink_queue; conntrack -S 2>/dev/null' >"$OUT/counters-$m-after.txt" 2>&1
 	# What tlsd decided, and ngfwd's and the IPS's logs, for the run.

@@ -139,12 +139,12 @@ if [[ ${IPS:-on} == on ]]; then
 fi
 
 cleanup() {
-	r 'pkill -f "[b]aseline-traffic.py" 2>/dev/null; pkill -f "[s]jb-baseline-sample" 2>/dev/null; true'
+	r 'pkill -f "[b]aseline-traffic.py" 2>/dev/null; kill $(cat /root/sample.pid 2>/dev/null) 2>/dev/null; true'
 	local dec='delete system decryption'
 	[[ -n $ORIG_DEC ]] && dec="set system decryption $ORIG_DEC"
 	fw $'configure\ndelete decryption-rule bl-dec\ndelete rule bl-out\ndelete service bl-tls\ndelete interface bl1\ndelete interface bl2\ndelete zone blc\ndelete zone bls\n'"$dec"$'\ncommit -m "tls-baseline: cleanup"\nexit\nexit\n' >"$OUT/cleanup-commit.txt" 2>&1
 	r 'ip netns del blc 2>/dev/null; ip netns del bls 2>/dev/null; ip link del bl1 2>/dev/null; ip link del bl2 2>/dev/null
-		rm -rf /run/systemd/system/sjb-tlsd.service.d/sjb-baseline.conf /run/sjb-baseline /root/baseline-traffic.py /root/sample.sh /root/b.upgrade; systemctl daemon-reload'
+		rm -rf /run/systemd/system/sjb-tlsd.service.d/sjb-baseline.conf /run/sjb-baseline /root/baseline-traffic.py /root/sample.sh /root/sample.pid /root/b.upgrade; systemctl daemon-reload'
 	grep -q "committed revision" "$OUT/cleanup-commit.txt" && note "cleaned up: objects removed, system decryption back to ${ORIG_DEC:-unset}${MADE_CA:+ (the CA this run made stays)}" || bad "cleanup commit: $(tail -3 "$OUT/cleanup-commit.txt")"
 }
 
