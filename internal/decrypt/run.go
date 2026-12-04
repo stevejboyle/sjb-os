@@ -101,8 +101,13 @@ func (Exec) Running() bool {
 	return sysd.Active(Unit)
 }
 
+// client makes a client for one call. Keep-alives are off: each call's
+// connection is closed when it ends. (A new transport per call with
+// keep-alives on left every connection idle and open on both ends: one leaked
+// per health check, every 2 s, until tlsd hit its limits.)
 func (e Exec) client() *http.Client {
 	return &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", e.socket())
 		}}}

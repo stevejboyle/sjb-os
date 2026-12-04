@@ -128,7 +128,9 @@ func main() {
 		os.Exit(1)
 	}
 	os.Chmod(*statusSock, 0o600)
-	go (&http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}).Serve(sl)
+	// IdleTimeout: an idle client connection is closed, so a client that
+	// never closes its own can't pile them up.
+	go (&http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}).Serve(sl)
 
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)

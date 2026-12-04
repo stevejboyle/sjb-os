@@ -277,6 +277,14 @@ else
 	grep -qE 'packets [1-9].*quic' <<<"$(in_fw nft list chain inet ngfw decrypt)" && pass "QUIC dropped for decrypted traffic" || fail "QUIC not dropped"
 fi
 
+# ngfwd checks tlsd every 2 s; each check's connection must close (0.9.20-r02:
+# they were left open, thousands a day, until tlsd hit its limits). tlsd's
+# socket count stays flat over five checks and more.
+socks() { find /proc/"$TLSD_PID"/fd -lname 'socket:*' 2>/dev/null | wc -l; }
+s1=$(socks); sleep 12; s2=$(socks)
+((s2 - s1 <= 1)) && pass "ngfwd's health checks close their tlsd connections (tlsd sockets $s1 -> $s2 over 12 s)" ||
+	fail "tlsd connections pile up: sockets $s1 -> $s2 over 12 s"
+
 # --- a policy commit while a decrypted connection streams --------------------------
 # A commit that changes the policy has established connections re-evaluated
 # (a recheck label, 0.9.19-r02; before, a conntrack flush, which cut both of
