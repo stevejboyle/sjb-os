@@ -195,9 +195,10 @@ curl -k -H "X-API-Key: $KEY" -d '{"ip":"10.10.1.50","tags":["quarantine"],"ttl":
 
 ## Status
 
-**Implemented and tested** (unit tests, the namespace-lab gates in CI, and
-a QEMU boot test of every release with VMware's device models; it also runs
-on Steve's own ESXi lab):
+**Implemented and tested** (unit tests, the namespace-lab gates in CI, a
+QEMU boot test of every version bump with VMware's device models, and the
+checks that cover what changed for each revision; it also runs on Steve's
+own ESXi lab):
 
 - Commit, rollback and commit-confirmed; zones and rules compiled to
   nftables; source NAT, port forwarding and 1:1 static NAT (0.9.10-r01) for
@@ -311,6 +312,19 @@ availability, a packet-capture test suite, performance testing or tuning,
 log storage and search beyond the appliance's own journal (logs can be
 forwarded to a SIEM, which stores them), IPv6, inbound (server) TLS decryption. Nothing has
 been independently security-tested.
+
+**Toward 1.0.** The version goes to 1.0 once these are done:
+
+- **Testing:**
+  - a 24-hour soak of 0.9.20-r04 in QEMU (running now);
+  - a soak on a vSphere test VM;
+  - the IPS's blocks with Suricata running;
+  - bonds and standalone extra NICs on real ESXi;
+  - TLS baselines and installs under load.
+- **Two features:** WireGuard VPN (remote access, then site-to-site), and
+  directory sign-in (LDAP or RADIUS, then SAML/OIDC for the web UI).
+- **The 1.0 build itself:** like every version bump, the full boot tests,
+  both upgrading the last release's image and booting the new OVA fresh.
 
 The original build plan, for reference:
 
