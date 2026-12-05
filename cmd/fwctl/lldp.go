@@ -95,7 +95,7 @@ func writeLLDPNeighbors(w io.Writer, st lldpStatus) error {
 		if n.PortDescr != "" && n.PortDescr != n.PortID {
 			port += " (" + n.PortDescr + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Interface, or(n.SystemName, "-"), port, or(strings.Join(n.MgmtAddrs, " "), "-"), n.ChassisID, or(n.Age, "-"))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Interface, or(n.SystemName, "-"), port, or(strings.Join(n.MgmtAddrs, " "), "-"), n.ChassisID, or(lldp.ShortAge(n.Age), "-"))
 	}
 	return nil
 }

@@ -28,7 +28,7 @@ func TestWriteLLDP(t *testing.T) {
 	if err := writeLLDPNeighbors(&b, st); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"INTERFACE", "nic3", "sw1", "Gi1/0/7 (uplink fw)", "10.0.0.2"} {
+	for _, want := range []string{"INTERFACE", "nic3", "sw1", "Gi1/0/7 (uplink fw)", "10.0.0.2", "1m10s"} {
 		if !strings.Contains(b.String(), want) {
 			t.Fatalf("neighbours lack %q:\n%s", want, b.String())
 		}

@@ -240,3 +240,23 @@ func (e Exec) Neighbors() ([]Neighbor, error) {
 	}
 	return ParseNeighbors(out)
 }
+
+// ShortAge turns lldpd's age ("0 day, 00:08:10", "2 days, 03:04:05") into
+// a short form: 8m10s, 3h4m, 2d3h, 45s. Anything else comes back as is.
+func ShortAge(s string) string {
+	var d, h, m, sec int
+	var unit string
+	if n, err := fmt.Sscanf(strings.TrimSpace(s), "%d %s %d:%d:%d", &d, &unit, &h, &m, &sec); err != nil || n != 5 ||
+		!strings.HasPrefix(unit, "day") || h > 23 || m > 59 || sec > 59 || d < 0 || h < 0 || m < 0 || sec < 0 {
+		return s
+	}
+	switch {
+	case d > 0:
+		return fmt.Sprintf("%dd%dh", d, h)
+	case h > 0:
+		return fmt.Sprintf("%dh%dm", h, m)
+	case m > 0:
+		return fmt.Sprintf("%dm%ds", m, sec)
+	}
+	return fmt.Sprintf("%ds", sec)
+}
