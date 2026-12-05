@@ -313,10 +313,11 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 	mgmt := http.NewServeMux()
 	mgmt.Handle("/", d.MgmtHandler())
 	// The caller is the socket peer's Unix user, as the kernel reports it.
-	servers := []*http.Server{{Handler: mgmt, ReadHeaderTimeout: 10 * time.Second,
-		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			return daemon.WithCaller(ctx, socketCaller(c))
-		}}}
+	mgmtSrv := newServer("", mgmt)
+	mgmtSrv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		return daemon.WithCaller(ctx, socketCaller(c))
+	}
+	servers := []*http.Server{mgmtSrv}
 	errc := make(chan error, 3)
 	go func() { errc <- servers[0].Serve(ln) }()
 	log.Info("management API listening", "socket", socket)
@@ -339,7 +340,7 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 		if err != nil {
 			return err
 		}
-		api := &http.Server{Addr: apiListen, Handler: d.APIHandler(keys), ReadHeaderTimeout: 10 * time.Second}
+		api := newServer(apiListen, d.APIHandler(keys))
 		if certs != nil {
 			api.TLSConfig = certs.TLSConfig()
 		}
@@ -377,7 +378,7 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 			},
 			Log: log,
 		})
-		srv := &http.Server{Addr: ui.listen, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+		srv := newServer(ui.listen, h)
 		if certs != nil {
 			srv.TLSConfig = certs.TLSConfig()
 		}
@@ -515,4 +516,16 @@ func restoreDeploymentDefault() error {
 		return fmt.Errorf("networkctl reconfigure outside: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// serverIdleTimeout closes a client's keep-alive connection that has sat
+// idle this long, so a client that never closes its connections (a poller,
+// an integration, a browser tab) can't pile them up in ngfwd. It only
+// applies between requests, never to a response under way.
+const serverIdleTimeout = 30 * time.Second
+
+// newServer is every ngfwd HTTP server (management socket, tag API, web
+// UI): a 10 s limit on request headers and serverIdleTimeout.
+func newServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: serverIdleTimeout}
 }
