@@ -90,7 +90,7 @@ table inet ngfw {
 		iifname "outside" oifname "inside.150" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-inbound"
 		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.150" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-inbound"
 		counter log prefix "ngfw deny-all deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-all"
-		counter comment "default-deny"
+		ct mark set ct mark or 0x4000 counter comment "default-deny"
 	}
 
 	chain ips {

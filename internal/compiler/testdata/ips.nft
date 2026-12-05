@@ -9,7 +9,7 @@ table inet ngfw {
 
 	chain forward {
 		type filter hook forward priority filter; policy drop;
-		ct mark and 0x4000 == 0x4000 drop comment "ips: blocked connection"
+		ct mark and 0x4000 == 0x4000 drop comment "denied connection"
 		ct state established,related ct label 1 accept
 		ct state related accept
 		ct state established ct direction reply accept comment "rechecked on the client's next packet"
@@ -18,7 +18,7 @@ table inet ngfw {
 		iifname "outside" oifname "inside.20" ip daddr 172.16.20.10 meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000f7ff or 0x00010800 ct label set 1 accept comment "rule:web-in"
 		iifname "inside" oifname "outside" counter ct mark set ct mark and 0x0000f7ff or 0x00020000 ct label set 1 accept comment "rule:inside-out"
 		iifname "inside.20" oifname "outside" counter ct label set 1 accept comment "rule:dmz-out"
-		counter comment "default-deny"
+		ct mark set ct mark or 0x4000 counter comment "default-deny"
 	}
 
 	chain ips {

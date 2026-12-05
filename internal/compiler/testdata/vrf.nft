@@ -9,6 +9,7 @@ table inet ngfw {
 
 	chain forward {
 		type filter hook forward priority filter; policy drop;
+		ct mark and 0x4000 == 0x4000 drop comment "denied connection"
 		ct state established,related ct label 1 accept
 		ct state related accept
 		ct state established ct direction reply accept comment "rechecked on the client's next packet"
@@ -16,7 +17,7 @@ table inet ngfw {
 		iifname "inside" oifname "outside" ip saddr 10.10.1.0/24 counter ct label set 1 accept comment "rule:inside-out"
 		meta sdifname { "inside.20", "inside.30" } oifname "outside" ct state new log prefix "ngfw labs-out allow "
 		meta sdifname { "inside.20", "inside.30" } oifname "outside" counter ct mark set ct mark and 0x0000f7ff or 0x00020800 ct label set 1 accept comment "rule:labs-out"
-		counter comment "default-deny"
+		ct mark set ct mark or 0x4000 counter comment "default-deny"
 	}
 
 	chain input {

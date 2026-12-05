@@ -157,9 +157,12 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 		b.WriteString("\t\tct state established ct direction reply accept\n")
 		fmt.Fprintf(&b, "\t\tct state related ct mark set ct mark or 0x%x accept\n", FinalBit)
 	} else {
-		if cfg.IPSActive() {
-			fmt.Fprintf(&b, "\t\tct mark and 0x%x == 0x%x drop comment \"ips: blocked connection\"\n", DeniedBit, DeniedBit)
-		}
+		// A connection the IPS blocked, or one a rule denied (deny, reset
+		// or the default deny, which mark it denied): dropped both ways. A
+		// recheck sends the client's next packet through the rules; once
+		// they deny it, the server's packets stop too (the reply line
+		// below would otherwise keep passing them).
+		fmt.Fprintf(&b, "\t\tct mark and 0x%x == 0x%x drop comment \"denied connection\"\n", DeniedBit, DeniedBit)
 		// Connections checked under this policy pass. A commit (or a tag
 		// change) clears the label instead of flushing conntrack, so NAT and
 		// every connection's state stay: the client's next packet goes
@@ -195,7 +198,10 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 			b.WriteString("\t\t" + l + "\n")
 		}
 	}
-	b.WriteString("\t\tcounter comment \"default-deny\"\n")
+	// The default deny marks the connection denied too, so a rechecked
+	// connection no rule allows any more loses its replies as well. (A new
+	// connection dropped here is never confirmed, so the mark goes with it.)
+	fmt.Fprintf(&b, "\t\tct mark set ct mark or 0x%x counter comment \"default-deny\"\n", DeniedBit)
 	b.WriteString("\t}\n")
 	c.ips(&b)
 
@@ -219,7 +225,7 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 //	bit     11  log the session's end (logged allow rules; appidd)
 //	bit     12  classification done (appidd)
 //	bit     13  final: allowed with its application settled; fast path
-//	bit     14  denied once its application was identified; dropped
+//	bit     14  denied (by a rule, the default deny or the IPS); dropped
 //	bit     15  start already logged (logged allow rules log once)
 //	bits 16-31  rule position + 1 (logged allow rules and rules with an IPS
 //	            profile: appidd's end log, the IPS queue and its verdicts)
@@ -721,6 +727,11 @@ func (c *compiler) rule(r config.Rule) ([]string, error) {
 							// Tag the connection with the rule (its position
 							// + 1): appidd's end-of-session log, the IPS.
 							parts = append(parts, fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag))
+						}
+						if r.Action != "allow" {
+							// Denied for good, both directions (dropped at the
+							// top of the chain), as with application rules.
+							parts = append(parts, fmt.Sprintf("ct mark set ct mark or 0x%x", DeniedBit))
 						}
 						parts = append(parts, v.verdict, fmt.Sprintf("comment \"rule:%s\"", r.Name))
 						lines = append(lines, strings.Join(parts, " "))
