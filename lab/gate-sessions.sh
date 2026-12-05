@@ -94,7 +94,9 @@ class S(socketserver.ThreadingTCPServer):
 S(("203.0.113.10", int(sys.argv[1])), H).serve_forever()
 EOF
 cat >"$WORK/client.py" <<'EOF'
-import socket, sys, time
+import os, socket, sys, time
+def stamp(out):  # atomic: a reader never sees a half-written file
+    open(out + ".tmp", "w").write(str(time.time())); os.replace(out + ".tmp", out)
 port, out = int(sys.argv[1]), sys.argv[2]
 s = socket.create_connection(("203.0.113.10", port), timeout=3)
 s.settimeout(0.5)
@@ -102,7 +104,7 @@ while True:
     try:
         s.sendall(b"x\n")
         if s.recv(64):
-            open(out, "w").write(str(time.time()))
+            stamp(out)
     except (socket.timeout, BlockingIOError):
         pass
     except OSError:
@@ -269,6 +271,8 @@ cat >"$WORK/pull.py" <<'EOF'
 # pull.py udp|tcp PORT OUT POKE: OUT holds the time the server's last packet
 # arrived; the client sends only its first packet and one per POKE file.
 import os, socket, sys, time
+def stamp(out):  # atomic: a reader never sees a half-written file
+    open(out + ".tmp", "w").write(str(time.time())); os.replace(out + ".tmp", out)
 proto, port, out, poke = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 if proto == "udp":
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("203.0.113.10", port))
@@ -276,11 +280,11 @@ else:
     s = socket.create_connection(("203.0.113.10", port), timeout=3)
 s.settimeout(0.05)
 s.send(b"hello")
-open(out + ".port", "w").write(str(s.getsockname()[1]))
+open(out + ".port.tmp", "w").write(str(s.getsockname()[1])); os.replace(out + ".port.tmp", out + ".port")
 while True:
     try:
         if s.recv(4096):
-            open(out, "w").write(str(time.time()))
+            stamp(out)
     except (socket.timeout, BlockingIOError, ConnectionRefusedError):
         pass
     except OSError:
