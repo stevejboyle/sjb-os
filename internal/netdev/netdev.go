@@ -11,7 +11,9 @@ package netdev
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,6 +87,33 @@ func (Noop) Sync(w Want) ([]State, error) {
 type Exec struct {
 	Path string
 	Run  func(args ...string) ([]byte, error) // tests replace it
+	// SysNet is the sysfs network directory (default /sys/class/net). A
+	// bond's primary can only be cleared there: ip needs a member's name.
+	SysNet string
+}
+
+func (e Exec) sysNet() string {
+	if e.SysNet != "" {
+		return e.SysNet
+	}
+	return "/sys/class/net"
+}
+
+// clearPrimary removes a bond's primary preference and checks the kernel
+// dropped it.
+func (e Exec) clearPrimary(bond, old string) error {
+	p := filepath.Join(e.sysNet(), bond, "bonding", "primary")
+	if err := os.WriteFile(p, []byte("\n"), 0o644); err != nil {
+		return fmt.Errorf("clearing primary %s: %w", old, err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return fmt.Errorf("checking primary was cleared: %w", err)
+	}
+	if got := strings.TrimSpace(string(b)); got != "" {
+		return fmt.Errorf("primary %s removed from the config, but the kernel still prefers %s", old, got)
+	}
+	return nil
 }
 
 func (e Exec) run(args ...string) ([]byte, error) {
@@ -350,7 +379,7 @@ func (e Exec) addrUp(name, want string, l link, ok bool) error {
 }
 
 // bond creates the bond if needed, enslaves its members (each must be down
-// to join), sets the primary, and brings members and bond up. A missing
+// to join), sets or clears the primary, and brings members and bond up. A missing
 // member is reported; the bond still runs on the others.
 func (e Exec) bond(b Bond, have map[string]link) error {
 	// fail_over_mac active: the bond uses the active member's own MAC, so no
@@ -403,6 +432,12 @@ func (e Exec) bond(b Bond, have map[string]link) error {
 	}
 	if b.Primary != "" && l.LinkInfo.Data.Primary != b.Primary && !slices.Contains(missing, b.Primary) {
 		if _, err := e.run("link", "set", b.Name, "type", "bond", "primary", b.Primary); err != nil {
+			return err
+		}
+	}
+	if b.Primary == "" && l.LinkInfo.Data.Primary != "" {
+		// The config dropped the primary: the kernel would keep preferring it.
+		if err := e.clearPrimary(b.Name, l.LinkInfo.Data.Primary); err != nil {
 			return err
 		}
 	}

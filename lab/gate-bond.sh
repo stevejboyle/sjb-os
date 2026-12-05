@@ -5,6 +5,8 @@
 #   - bond lag1 (active-backup, primary nic3) carries traffic both ways
 #   - the active member's link fails: traffic moves to nic4, show
 #     interfaces and the metrics say so; the link back: primary again
+#   - primary removed: the kernel's preference cleared, nothing else changed;
+#     after a failover the old primary's link back doesn't take over
 #   - LLDP: the servers' lldpd shows up in show lldp neighbors (on the bond
 #     members), and hears the firewall's hostname and SJB-OS description
 #   - rx-only: the firewall stops sending
@@ -79,7 +81,7 @@ esac
 EOF
 chmod +x "$WORK/systemctl"
 
-config() { # config FILE BOND(yes|no) LLDP(on|rx-only|off)
+config() { # config FILE BOND(yes|noprimary|no) LLDP(on|rx-only|off)
 	{
 		cat <<'EOF'
 system:
@@ -96,7 +98,7 @@ interfaces:
     zone: internet
     address: 203.0.113.1/24
 EOF
-		if [[ $2 == yes ]]; then
+		if [[ $2 == yes || $2 == noprimary ]]; then
 			cat <<'EOF'
   - name: lag1
     zone: servers
@@ -104,8 +106,8 @@ EOF
 bonds:
   - name: lag1
     members: [nic3, nic4]
-    primary: nic3
 EOF
+			[[ $2 == yes ]] && echo "    primary: nic3"
 		fi
 		case $3 in
 		on) printf 'lldp:\n  enabled: "on"\n' ;;
@@ -164,6 +166,36 @@ metrics=$(fw shell -c "show metrics bond" 2>&1)
 check "failover: metrics show nic3 down, nic4 active, one failover" bash -c "grep -q 'sjbos_bond_member_up{bond=\"lag1\",member=\"nic3\"} 0' <<<'$metrics' && grep -q 'sjbos_bond_member_active{bond=\"lag1\",member=\"nic4\"} 1' <<<'$metrics' && grep -q 'sjbos_bond_failovers_total{bond=\"lag1\"} 1' <<<'$metrics'"
 srv ip link set s3 up
 check "link back: nic3 (primary) active again" waitfor 5 bash -c '[[ $(ip netns exec ngfw-fw cat /sys/class/net/lag1/bonding/active_slave) == nic3 ]]'
+
+# 2b. Primary removed from the config (0.9.20-r02): the kernel must drop
+# the preference too, with the bond otherwise untouched; then a failover
+# isn't undone when the old primary's link comes back.
+bondok() { curl -s --unix-socket "$SOCK" http://ngfwd/v1/netdev | python3 -c 'import json,sys; s=[d for d in json.load(sys.stdin) if d["name"]=="lag1"]; sys.exit(0 if s and s[0]["ok"] and not s[0].get("error") else 1)'; }
+nprimary() { ip netns exec ngfw-fw cat /sys/class/net/lag1/bonding/primary; }
+nactive() { ip netns exec ngfw-fw cat /sys/class/net/lag1/bonding/active_slave; }
+mac0=$(ip netns exec ngfw-fw cat /sys/class/net/lag1/address)
+commit "$(config noprimary noprimary on)" "bond primary removed"
+check "no primary: the kernel's primary is cleared" waitfor 5 bash -c "$(declare -f nprimary); [[ -z \$(nprimary) ]]"
+check "no primary: ip -d shows no primary" bash -c '! ip -n ngfw-fw -d link show lag1 | grep -q " primary "'
+check "no primary: members and mode unchanged" bash -c '[[ $(ip netns exec ngfw-fw cat /sys/class/net/lag1/bonding/slaves) == "nic3 nic4" && $(ip netns exec ngfw-fw cat /sys/class/net/lag1/bonding/mode) == "active-backup 1" ]]'
+check "no primary: nic3 still active, MAC unchanged (no failover)" bash -c "$(declare -f nactive); [[ \$(nactive) == nic3 && \$(ip netns exec ngfw-fw cat /sys/class/net/lag1/address) == $mac0 ]]"
+check "no primary: ngfwd reports lag1 OK" bondok
+sleep 11 # a 10 s resync of the already-correct bond changes nothing
+check "no primary: still cleared and OK after a resync" bash -c "$(declare -f nprimary bondok); SOCK=$SOCK; [[ -z \$(nprimary) ]] && bondok"
+# The lab's peer bond prefers s3; a peer with no preference stays on s4
+# too after the failover (otherwise it sends on s3, which the firewall's
+# bond, rightly on nic4, treats as its backup member).
+srv sh -c 'echo > /sys/class/net/sb0/bonding/primary'
+srv ip link set s3 down
+check "no primary, failover: nic4 takes over" waitfor 5 bash -c "$(declare -f nactive); [[ \$(nactive) == nic4 ]]"
+srv ip link set s3 up
+sleep 3
+check "no primary, link back: nic4 stays active (nic3 no longer forced)" bash -c "$(declare -f nactive); [[ \$(nactive) == nic4 ]]"
+check "no primary: the server still reaches the firewall" bash -c "$(declare -f reach srv); SRV=$SRV; for _ in 1 2 3 4 5; do reach 10.30.0.1 && exit 0; sleep 1; done; exit 1"
+srv ip link set sb0 type bond primary s3
+commit "$(config bond yes on)" "bond primary nic3 again"
+check "primary back: the kernel prefers nic3 again" waitfor 5 bash -c "$(declare -f nprimary); [[ \$(nprimary) == nic3 ]]"
+check "primary back: nic3 active" waitfor 5 bash -c "$(declare -f nactive); [[ \$(nactive) == nic3 ]]"
 
 # 3. LLDP both ways. The peer runs in its own /run (lldpd's chroot and
 # socket), on the server's bond members.

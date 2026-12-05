@@ -2,6 +2,7 @@ package netdev
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -233,5 +234,55 @@ func TestReadBond(t *testing.T) {
 	}
 	if st := ReadBond(root, "lag2"); st.Error == "" {
 		t.Fatal("a missing bond reads without an error")
+	}
+}
+
+// kernelPrimary is lag1 in place, the kernel still preferring nic3.
+const kernelPrimary = `[
+ {"ifname":"nic3","flags":["UP"],"master":"lag1"},
+ {"ifname":"nic4","flags":["UP"],"master":"lag1"},
+ {"ifname":"lag1","flags":["UP"],"linkinfo":{"info_kind":"bond","info_data":{"mode":"active-backup","primary":"nic3"}},
+  "addr_info":[{"family":"inet","local":"10.40.0.1","prefixlen":24,"scope":"global"}]}
+]`
+
+func TestSyncBondPrimaryRemoved(t *testing.T) {
+	sys := t.TempDir()
+	p := filepath.Join(sys, "lag1", "bonding", "primary")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("nic3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &seqIP{shows: []string{kernelPrimary}}
+	want := Want{Bonds: []Bond{{Name: "lag1", Mode: "active-backup", Members: []string{"nic3", "nic4"}, Addr: "10.40.0.1/24"}}}
+	states, err := Exec{Run: f.run, SysNet: sys}.Sync(want)
+	if err != nil || len(states) != 1 || !states[0].OK {
+		t.Fatalf("states %+v, %v", states, err)
+	}
+	if b, _ := os.ReadFile(p); strings.TrimSpace(string(b)) != "" {
+		t.Fatalf("primary still %q", b)
+	}
+	if len(f.calls) != 0 { // membership, mode and address stay as they are
+		t.Fatalf("clearing the primary changed more: %q", f.calls)
+	}
+}
+
+func TestSyncBondPrimaryClearFails(t *testing.T) {
+	f := &seqIP{shows: []string{kernelPrimary}}
+	want := Want{Bonds: []Bond{{Name: "lag1", Mode: "active-backup", Members: []string{"nic3", "nic4"}, Addr: "10.40.0.1/24"}}}
+	states, err := Exec{Run: f.run, SysNet: filepath.Join(t.TempDir(), "missing")}.Sync(want)
+	if err != nil || len(states) != 1 || states[0].OK || !strings.Contains(states[0].Error, "clearing primary nic3") {
+		t.Fatalf("a failed clear must be reported: states %+v, %v", states, err)
+	}
+}
+
+func TestSyncBondPrimaryKept(t *testing.T) {
+	// The config still names nic3: nothing to do, sysfs untouched.
+	f := &seqIP{shows: []string{kernelPrimary}}
+	want := Want{Bonds: []Bond{{Name: "lag1", Mode: "active-backup", Members: []string{"nic3", "nic4"}, Primary: "nic3", Addr: "10.40.0.1/24"}}}
+	states, err := Exec{Run: f.run, SysNet: filepath.Join(t.TempDir(), "missing")}.Sync(want)
+	if err != nil || len(f.calls) != 0 || len(states) != 1 || !states[0].OK {
+		t.Fatalf("calls %q, states %+v, %v", f.calls, states, err)
 	}
 }
