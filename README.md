@@ -262,6 +262,11 @@ on Steve's own ESXi lab):
   denies stops in both directions, server packets included; a bond primary
   removed from the config is cleared in the kernel. Also a tlsd connection
   leak in ngfwd's health check.
+- Stabilization (0.9.20-r04): tlsd no longer stops decrypting a server
+  for everyone after one aborted handshake (learned per client, a bare
+  disconnect only after repeats); denies on decrypted traffic close at
+  once; extra NICs can be interfaces of their own and are named as soon as
+  they're added; shorter LLDP ages; soak checks show their verdict.
 - Follow-ups (0.9.20-r03): a later commit that allows a denied connection
   lets it carry on (fixed-port UDP flows were trapped), the IPS's blocks
   stay for good, and ngfwd's HTTP servers close idle connections.

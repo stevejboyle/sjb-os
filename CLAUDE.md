@@ -23,7 +23,9 @@ outside) and manages it over SSH and the tag API on mgmt.
   ngfwd on a hand-built host, a laptop or a container.
 - Interface names on the appliance are `mgmt`, `inside`, `outside`, plus
   (0.9.20-r01) extra NICs `nic3`, `nic4`, ... (internal/nicnames, named
-  at ngfwd start by PCI order, `10-nicN.link` by MAC) and bonds of them;
+  at ngfwd start and on its 10 s resync (0.9.20-r04) by PCI order,
+  `10-nicN.link` by MAC), each a bond member or (0.9.20-r04) an interface
+  of its own (netdev Want.NICs: up, address, default VRF), and bonds of them;
   paths are `/etc/ngfw` (keys, TLS, initial config) and `/var/lib/ngfw`
   (revisions, tags). Features must work within that layout.
 - Anything a feature needs at runtime (packages, units, sysctls, files) goes
@@ -383,7 +385,14 @@ records `+local-changes` in its source manifest.
   decrypt_reset (route, output) marks a reject's reset in the loop's ct zone
   with LoopResetMark (0x20000000) and sjb-decrypt-net routes that mark
   (ip rule pref 54, table 199) back into sjbd-c, to tlsd's socket for the
-  leg; a deny (drop) still costs loopTimeout (5 s).
+  leg. A deny rule's loop form, and the loop's default deny, reject with a
+  reset too (compiler loopDeny, 0.9.20-r04), so tlsd's dial is refused at
+  once; tlsd's loopFailure calls only a refused leg "blocked" (a timeout is
+  "failed"). tlsd's learned (pinned) list (0.9.20-r04) is per client and
+  server: a certificate alert (or OpenSSL's "bad record MAC") learns at
+  once, a bare EOF or reset only on the third within 10 minutes
+  (decrypt.StrikesToLearn, StrikeWindow); entries without a client, from
+  older versions, are dropped on load.
 - Loop legs reuse the client's address and port, so the loop namespaces run
   with net.ipv4.tcp_tw_reuse=1 (sjb-decrypt-net): a client reusing a port
   within a minute otherwise meets the earlier leg's TIME_WAIT (EADDRNOTAVAIL,

@@ -512,13 +512,27 @@ destination 172.17.0.0/16 next-vrf lab-b`.
 
 From 0.9.20-r01, a NIC you add to the VM beyond mgmt, inside and outside
 gets a name of its own: `nic3`, `nic4`, and so on, in the order of their
-PCI slots. ngfwd names them when it starts. Add the vNICs in vSphere
-(vmxnet3), then reboot the appliance or restart it from the CLI
-(`request system reboot`). A `.link` file keeps each name across reboots,
-matched by the NIC's MAC address.
+PCI slots. Add the vNICs in vSphere (vmxnet3); from 0.9.20-r04 ngfwd names
+a NIC added while the appliance runs within about 10 seconds (before, at
+the next start). A `.link` file keeps each name across reboots, matched by
+the NIC's MAC address. `show interfaces` lists them.
 
-Extra NICs are only for bonds in this release. A NIC that no bond uses is
-kept down, and the firewall drops anything that arrives on one.
+An extra NIC is either an interface of its own or a bond member
+(0.9.20-r04; before, bonds only). On its own, it's an interface like
+inside: give it a zone and an address, or VLAN subinterfaces such as
+`nic5.40` (a trunk). It stays in the default VRF; its VLANs can be in a
+VRF.
+
+```yaml
+interfaces:
+  - name: nic5
+    zone: dmz
+    address: 10.50.0.1/24
+```
+
+In configure mode: `set interface nic5 zone dmz address 10.50.0.1/24`,
+then commit. A NIC the config doesn't use is kept down, and the firewall
+drops anything that arrives on one.
 
 A **bond** joins two or more extra NICs into one interface. The mode is
 active-backup: one member carries all the traffic, and when its link fails
@@ -545,8 +559,8 @@ UI's Networking → Interfaces page has a Bonds list.
 - `show interfaces` lists each bond with its members: which one is active,
   each member's link, and how many link failures each has had.
 - A bond name has up to 15 letters, digits, `_` or `-`, and can't be a NIC's
-  name. A NIC belongs to one bond at most, and is never listed under
-  interfaces itself; VLANs go on the bond, not on a member.
+  name. A NIC belongs to one bond at most, and a member is never listed
+  under interfaces itself; VLANs go on the bond, not on a member.
 - A member that doesn't exist (a vNIC removed, or not added yet) is
   reported, and the bond runs on the others.
 - The bond uses the active member's own MAC address, so no vNIC's address
@@ -1449,9 +1463,15 @@ decides:
   separate **untrusted** CA instead, so the browser shows its usual warning
   and the user decides, as without the firewall (or the profile blocks it).
 - **Pinned apps**: an app that only accepts its server's own certificate
-  rejects the firewall's. tlsd then remembers that server for 24 hours and
-  passes it through from then on (`show decryption learned`); the first
-  connection fails. The profile can block instead.
+  rejects the firewall's. tlsd then remembers that client and server for 24
+  hours and passes that client's connections to it through from then on
+  (`show decryption learned`); the first connection fails. Other clients'
+  connections to the server are still decrypted. A client that sends a
+  certificate alert is learned at once; one that just hangs up or resets
+  mid-handshake (which a client that timed out does too) only on the third
+  time within 10 minutes. The profile can block instead. (Before 0.9.20-r04
+  one abandoned handshake stopped decryption of the server for every
+  client; entries from then are dropped on upgrade.)
 
 Whatever tlsd decides, the connection's bytes (decrypted, or as they came)
 cross the firewall's normal rules again on an internal hop, so the
@@ -1564,8 +1584,11 @@ what happens to QUIC. For an imported CA, pass its certificate with `-C`.
   tlsd accepts the client's connection first and learns that the rules
   refuse it from its own leg through the firewall. A `reset` rule's reset
   for that leg goes back to tlsd, which resets the client at once (before
-  0.9.19-r02 it took about 5 s). A `deny` rule drops silently, so tlsd
-  resets the client after its 5 s wait for the leg.
+  0.9.19-r02 it took about 5 s). From 0.9.20-r04 a `deny` rule (and the
+  default deny) does the same for decrypted traffic: tlsd's leg is reset,
+  and tlsd closes the client's connection at once (before, after a 5 s
+  wait). A silent drop isn't possible once tlsd has accepted the
+  connection.
 - **Off:** `set system decryption off` stops tlsd and removes it from the
   path. `set system decryption-builtin-exclusions off` stops using the
   built-in list (not recommended).

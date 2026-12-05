@@ -114,7 +114,9 @@ The design below is the target. Phase 1 simplified it on purpose:
   under the policy that made it (the checked label): a later recheck keeps
   the server's packets dropped and sends the client's next packet through
   the rules again, and an allow clears the bit (0.9.20-r03). The IPS's
-  block is a separate label (2) no recheck clears.
+  block is a separate label (2) no recheck clears. In the decryption loop a
+  deny (and the default deny) rejects with a reset, so tlsd learns at once
+  (0.9.20-r04), and tlsd's learned list is per client and server.
 - With no committed config, `ngfwd` applies a forward default-deny.
 - The ruleset also has a fixed input chain (zoned interfaces may only ping
   the firewall) and, when configured, NAT chains: `prerouting_nat`
