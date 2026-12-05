@@ -322,15 +322,26 @@ been independently security-tested.
    - bonds and standalone extra NICs on real ESXi;
    - TLS baselines and installs under load;
    - fixes for anything they turn up.
-3. **0.9.21-r01:** WireGuard VPN (remote access, then site-to-site).
-4. **0.9.22-r01:** directory sign-in (LDAP or RADIUS, then SAML/OIDC for the
-   web UI).
-5. **Review:** a full review with ChatGPT, the tests it calls for, and every
-   document brought up to date, with 0.9.22-r02 if the review needs fixes.
-6. **1.0.0-r00.**
+3. **0.9.21-r01:** WireGuard VPN for remote access, reviewed with ChatGPT,
+   with 0.9.21-r02 if the review needs fixes.
+4. **0.9.22-r01:** directory sign-in over LDAP, reviewed the same way, with
+   0.9.22-r02 if needed.
+5. **Final review and soak:** a full review with ChatGPT, the tests it calls
+   for, and every document brought up to date. Fixes go into the next 0.9.22
+   revision, and that build then gets a 24-hour soak.
+6. **1.0.0-r00:** that reviewed, soaked build, renumbered. No code changes,
+   only the version and the docs.
 
-Each version bump (0.9.21, 0.9.22, 1.0.0) gets the full boot tests: the
-last release's image upgraded, and the new OVA booted fresh.
+**Boot tests:** each version bump (0.9.21, 0.9.22, 1.0.0) gets the full
+boot tests: the last release's image upgraded, and the new OVA booted
+fresh.
+
+**After 1.0:** WireGuard site-to-site; RADIUS, and SAML/OIDC for the web UI;
+ACME; DNS security; high availability.
+
+**What 1.0 means:** feature-complete for this experiment, and fully tested.
+The disclaimer above still applies: SJB-OS is not a commercial, supported
+or production-ready product.
 
 The original build plan, for reference:
 
