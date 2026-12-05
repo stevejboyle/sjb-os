@@ -107,7 +107,10 @@ The design below is the target. Phase 1 simplified it on purpose:
   connections for a recheck: they clear the "checked" conntrack label the
   forward chain requires of established traffic (0.9.19-r02; before, they
   flushed conntrack), so each connection meets the rules again on the
-  client's next packet and keeps its NAT if still allowed.
+  client's next packet and keeps its NAT if still allowed. A deny, a reset
+  or the default deny marks the connection denied, and the forward chain
+  drops denied connections in both directions (0.9.20-r02), so once the
+  client's packet is denied the server's packets stop too.
 - With no committed config, `ngfwd` applies a forward default-deny.
 - The ruleset also has a fixed input chain (zoned interfaces may only ping
   the firewall) and, when configured, NAT chains: `prerouting_nat`

@@ -258,6 +258,10 @@ on Steve's own ESXi lab):
   link drops; LLDP (lldpd) announces the firewall to its switches and lists
   their neighbours in the CLI, the web UI, the metrics and the LLDP-MIB.
   No LACP.
+- Two fixes from ChatGPT's review (0.9.20-r02): a connection a recheck
+  denies stops in both directions, server packets included; a bond primary
+  removed from the config is cleared in the kernel. Also a tlsd connection
+  leak in ngfwd's health check.
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).

@@ -357,9 +357,13 @@ nothing. Then, in this order:
    ngfwd marks every connection for a recheck (it clears a conntrack label;
    nothing is deleted). On the client's next packet the connection meets
    the new rules as if new: if they still allow it, it carries on, with its
-   NAT, its application and its IPS inspection; if they deny it, it stops.
+   NAT, its application and its IPS inspection; if they deny it, it stops in
+   both directions, including a server that keeps sending (a stream, UDP),
+   and stays stopped until it ends, even if a later commit allows it again.
    The server's packets pass until then, so a deny takes effect within one
-   round trip of the client's next packet. Management (mgmt) is never
+   round trip of the client's next packet. (Before 0.9.20-r02 the server's
+   packets kept passing after the deny, when no application rule was
+   configured.) Management (mgmt) is never
    filtered and isn't affected. A commit whose compiled firewall ruleset is
    unchanged leaves connections alone. (Before 0.9.19-r02 ngfwd cleared the
    connection-tracking table instead, which also cut allowed connections
@@ -522,6 +526,8 @@ bonds:
   - name: lag1
     members: [nic3, nic4]
     primary: nic3          # optional: carries traffic whenever its link is up
+                           # (remove it, and the bond stays on whichever
+                           # member is active; 0.9.20-r02 clears it in the kernel)
 interfaces:
   - name: lag1
     zone: servers

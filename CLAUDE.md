@@ -187,7 +187,8 @@ internal/ospkg/     OS package install/repack/restore for upgrades, reboot state
 internal/netdev/    VRF devices (vrf-<name>), bonds (all kind bond: active-backup,
                     fail_over_mac active, made after VRFs, before VLANs) and VLAN
                     subinterfaces (parent.id): created at commit, re-synced
-                    every 10 s; owns only those (never mgmt/inside/outside/
+                    every 10 s (a primary dropped from the config is cleared
+                    in sysfs, which ip can't do); owns only those (never mgmt/inside/outside/
                     vrf-mgmt); keeps every nicN no bond uses down and
                     unenslaved; the compiler drops input on iifname "nic*"
 internal/nicnames/  names extra NICs nic3, nic4, ... (ngfwd -nic-link-dir)
@@ -491,7 +492,12 @@ checked label (compiler.CheckedLabel, ct label 1; every accepting rule sets
 it), and internal/conntrack clears it (`conntrack -U --label-del
 sjb-checked`, name in /etc/xtables/connlabel.conf, which it ensures); the
 client's next packet goes through the rules again, server packets pass
-meanwhile. Tag registration rechecks the host's entries, daemon start all.
+meanwhile. A deny, a reset and the default deny mark the connection denied
+(DeniedBit, in both rule modes; 0.9.20-r02), and the forward chain drops
+denied connections first, so once a recheck denies the client's packet the
+server's packets stop too (the reply line would otherwise pass them); a
+denied connection stays denied until it ends. Tag registration rechecks
+the host's entries, daemon start all.
 lab/gate-sessions.sh checks this. Rules naming applications allow at most
 compiler.AppPendingPackets (40) packets of a connection before its app is
 known, tagged with the rule so its IPS profile inspects them. Inspection
