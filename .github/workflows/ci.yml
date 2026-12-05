@@ -53,6 +53,12 @@ jobs:
         run: sudo make lab-gate-nat
       - name: Trunk gate (VLANs only, untagged dropped)
         run: sudo make lab-gate-trunk
+      - name: Bond and LLDP gate (failover, primary, LLDP both ways)
+        run: |
+          sudo apt-get install -y -qq lldpd
+          # The gate runs its own lldpd: stop the one the package starts.
+          sudo systemctl stop lldpd || true
+          sudo make lab-gate-bond
       - name: Log forwarding gate (syslog over UDP, TCP and TLS; backup round trip)
         run: sudo make lab-gate-logfwd
       - name: TLS decryption gate (decrypting)

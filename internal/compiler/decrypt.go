@@ -34,7 +34,7 @@ const (
 	// code (ZoneDSCP). tlsd reads it from the accepted socket (the kernel
 	// copies the SYN's mark: net.ipv4.tcp_fwmark_accept). Policy routing
 	// (fwmark DecryptMark) delivers marked packets locally.
-	DecryptMark      = 0x40000000
+	DecryptMark = 0x40000000
 	// LoopResetMark marks the resets the firewall sends for a loop leg a
 	// rule rejects (they carry the loop's conntrack zone). Policy routing
 	// (fwmark LoopResetMark, sjb-decrypt-net) sends them back into the

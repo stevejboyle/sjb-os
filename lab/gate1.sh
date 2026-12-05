@@ -62,7 +62,7 @@ api_json() { # api_json PATH BODY -> prints HTTP code
 		-H 'Content-Type: application/json' -d "$2" "$API$1"
 }
 
-pan_uid() { # pan_uid register|unregister IP TAG -> prints HTTP code
+uid_message() { # uid_message register|unregister IP TAG -> prints HTTP code
 	local inner="<entry ip=\"$2\"><tag><member timeout=\"300\">$3</member></tag></entry>"
 	local cmd="<uid-message><version>2.0</version><type>update</type><payload><$1>$inner</$1></payload></uid-message>"
 	in_fw curl -s -o /dev/null -w '%{http_code}' --data-urlencode "type=user-id" \
@@ -141,10 +141,10 @@ code=$(api_json /api/v1/tags/unregister "{\"ip\":\"$USER_IP\",\"tags\":[\"quaran
 expect ok "REST unregister quarantine" can_ping
 
 # --- 4. tag API (XML user-ID uid-message) ---------------------------------------
-code=$(pan_uid register "$USER_IP" quarantine)
+code=$(uid_message register "$USER_IP" quarantine)
 [[ $code == 200 ]] || fail "XML user-ID register returned $code"
 expect blocked "XML user-ID register quarantine" can_ping
-code=$(pan_uid unregister "$USER_IP" quarantine)
+code=$(uid_message unregister "$USER_IP" quarantine)
 [[ $code == 200 ]] || fail "XML user-ID unregister returned $code"
 expect ok "XML user-ID unregister quarantine" can_ping
 
