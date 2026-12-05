@@ -144,7 +144,14 @@ run_soak() {
 		name=soak-$(printf %03d "$n")
 		left=$((total - (n - 1) * chunk)); ((left > chunk)) && left=$chunk
 		run_load "$name" "$left" >/dev/null || continue
+		# The chunk's verdict leads its line: its request counts alone can
+		# read "0 failed" while it fails (traffic not decrypted, the IPS
+		# test not blocked), as 0.9.20-r02's soak did.
+		# (check runs here, not in $(...): its failure count must stick.)
+		local v
 		check "$name" decrypt >/dev/null
-		note "soak chunk $n: $(python3 "$REPORT" line "$OUT/summary-$name.json" 2>&1)"
+		v=$(tail -1 "$OUT/summary.txt")
+		[[ $v == "ok $name" ]] && v=ok || v="FAIL (${v#FAIL "$name" })"
+		note "soak chunk $n: $v; $(python3 "$REPORT" line "$OUT/summary-$name.json" 2>&1)"
 	done
 }

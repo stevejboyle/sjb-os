@@ -294,5 +294,18 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(report.main(["r", "check", "soak-001", d, "decrypt"]), 1)
 
 
+    def test_open_files(self):
+        # New samplers add ngfwd's and tlsd's open files; old ones don't.
+        with tempfile.TemporaryDirectory() as d:
+            put(f"{d}/load-decrypt.json", run())
+            rows = ["100.0 1000 500 120000 30000 550000 4800000 0 40 12", "102.0 1100 520 120000 31000 550000 4790000 0 44 15"]
+            put(f"{d}/samples-decrypt.txt", "\n".join(rows) + "\n", raw=True)
+            s = report.summarise("decrypt", d)
+            self.assertEqual(s["open_files_max"], {"ngfwd": 44, "tlsd": 15})
+            self.assertIn("open files {'ngfwd': 44, 'tlsd': 15}", report.line(s))
+            put(f"{d}/samples-decrypt.txt", "\n".join(r.rsplit(" ", 2)[0] for r in rows) + "\n", raw=True)
+            self.assertIsNone(report.summarise("decrypt", d)["open_files_max"])
+
+
 if __name__ == "__main__":
     unittest.main()

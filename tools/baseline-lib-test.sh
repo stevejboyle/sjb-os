@@ -84,6 +84,23 @@ scenario "soak: a failed chunk, then good ones" 1 failed good good -- env_soak
 scenario "decrypt mode: failed requests" 1 failed -- run_mode decrypt
 scenario "decrypt mode: no results" 1 missing -- run_mode decrypt
 
+# A failing chunk's line leads with FAIL and why, though its requests
+# didn't fail (0.9.20-r04: 0.9.20-r02's soak read "0 failed" while failing).
+printf '%s\n' good direct >"$T/queue"; rm -rf "$T/out"; mkdir -p "$T/out"
+lines=$(
+	OUT=$T/out FAILS=0 CONC=8 BULK_MB=50 SECS=1 INSTALL=
+	source deploy/appliance/baseline-lib.sh
+	set_mode() { return 0; }
+	r() { case $1 in 'cat /root/load.json') local next; next=$(head -1 "$T/queue"); sed -i.bak 1d "$T/queue"; cat "$T/$next.json" ;; 'date +%s') echo 0 ;; pgrep*) return 1 ;; *) return 0 ;; esac; }
+	SOAK_CHUNK=1 run_soak 2s >/dev/null 2>&1
+	grep 'soak chunk' "$T/out/events.log"
+)
+if grep -q 'soak chunk 1: ok; 100 ok, 0 failed' <<<"$lines" && grep -q "soak chunk 2: FAIL (paths .*real-cert/direct.*); 100 ok, 0 failed" <<<"$lines"; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1)); printf '  FAIL the soak chunk lines lead with the verdict:\n%s\n' "$lines"
+fi
+
 # The soak's summary line runs (it once had a quoting error that raised
 # SyntaxError without failing the run).
 mkdir -p "$T/l"; cp "$T/good.json" "$T/l/load-x.json"

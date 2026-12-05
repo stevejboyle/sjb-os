@@ -165,15 +165,17 @@ finish() {
 trap 'finish INT' INT
 trap 'finish TERM' TERM
 
-# Resource samples every 2 s: CPU (all), memory, swap, and the RSS of
-# ngfwd, tlsd and Suricata.
+# Resource samples every 2 s: CPU (all), memory, swap, the RSS of ngfwd,
+# tlsd and Suricata, and ngfwd's and tlsd's open files (a leak shows there
+# first: 0.9.20-r02's tlsd connection leak).
 r 'cat > /root/sample.sh' <<'SH'
 #!/bin/bash
 # sjb-baseline-sample
 rss() { local p; p=$(pgrep -xo "$1") && awk '/VmRSS/ {print $2}' /proc/$p/status || echo 0; }
+fds() { local p; p=$(pgrep -xo "$1") && ls /proc/$p/fd | wc -l || echo 0; }
 while :; do
 	read -r _ u n s i w q sq st _ </proc/stat
-	echo "$(date +%s.%N) $((u + n + s + i + w + q + sq + st)) $((i + w)) $(rss ngfwd) $(rss tlsd) $(rss Suricata-Main || rss suricata) $(awk '/MemAvailable/ {a=$2} /SwapTotal/ {t=$2} /SwapFree/ {f=$2} END {print a, t - f}' /proc/meminfo)"
+	echo "$(date +%s.%N) $((u + n + s + i + w + q + sq + st)) $((i + w)) $(rss ngfwd) $(rss tlsd) $(rss Suricata-Main || rss suricata) $(awk '/MemAvailable/ {a=$2} /SwapTotal/ {t=$2} /SwapFree/ {f=$2} END {print a, t - f}' /proc/meminfo) $(fds ngfwd) $(fds tlsd)"
 	sleep 2
 done
 SH

@@ -121,6 +121,9 @@ def summarise(m, out):
         "rss_mb_max": {"ngfwd": round(max(col(3)) / 1024), "tlsd": round(max(col(4)) / 1024), "suricata": round(max(col(5)) / 1024)} if samples else None,
         "mem_available_mb_min": round(min(col(6)) / 1024) if samples else None,
         "swap_used_mb_max": round(max(col(7)) / 1024) if samples else None,
+        # Open files, from samplers that record them (0.9.20-r04): a leak
+        # shows here before it shows in memory.
+        "open_files_max": {"ngfwd": max(col(8)), "tlsd": max(col(9))} if samples and all(len(s) >= 10 for s in samples) else None,
     }
     if os.path.exists(f"{out}/install-times.txt"):
         with open(f"{out}/install-times.txt") as f:
@@ -210,7 +213,7 @@ def verdict(s, want_mode, install=False, tls=""):
 def line(s):
     return (f"{s['requests_ok']} ok, {s['requests_failed']} failed, bulk {s.get('bulk_ok', '?')} ok, "
             f"p95 {s['latency_ms']['p95']} ms, cpu {s['cpu_pct']}, rss {s['rss_mb_max']}, "
-            f"avail {s['mem_available_mb_min']} MB, swap {s['swap_used_mb_max']} MB, IPS {s['ips_test']}")
+            f"avail {s['mem_available_mb_min']} MB, swap {s['swap_used_mb_max']} MB, open files {s.get('open_files_max')}, IPS {s['ips_test']}")
 
 
 def main(argv):
