@@ -45,10 +45,17 @@ type Bond struct {
 	Addr    string   `json:"address,omitempty"` // CIDR, or "" (a trunk bond has none)
 }
 
+// NIC is an extra NIC used as an interface of its own (not a bond member).
+type NIC struct {
+	Name string `json:"name"`              // nic5
+	Addr string `json:"address,omitempty"` // CIDR, or "" (a trunk has none)
+}
+
 // Want is everything ngfwd should have in place.
 type Want struct {
 	VRFs  []VRF
 	Bonds []Bond
+	NICs  []NIC
 	VLANs []VLAN
 }
 
@@ -76,6 +83,9 @@ func (Noop) Sync(w Want) ([]State, error) {
 	}
 	for _, b := range w.Bonds {
 		out = append(out, State{Name: b.Name, Kind: "bond", Error: "devices are not managed on this system"})
+	}
+	for _, n := range w.NICs {
+		out = append(out, State{Name: n.Name, Kind: "nic", Error: "devices are not managed on this system"})
 	}
 	for _, v := range w.VLANs {
 		out = append(out, State{Name: v.Name, Kind: "vlan", Error: "devices are not managed on this system"})
@@ -206,6 +216,10 @@ func (e Exec) Sync(w Want) ([]State, error) {
 		wantVLAN[v.Name] = v
 	}
 	wantBond := map[string]Bond{}
+	wantNIC := map[string]bool{}
+	for _, n := range w.NICs {
+		wantNIC[n.Name] = true
+	}
 	memberOf := map[string]string{}
 	for _, b := range w.Bonds {
 		wantBond[b.Name] = b
@@ -252,9 +266,10 @@ func (e Exec) Sync(w Want) ([]State, error) {
 		}
 	}
 
-	// Extra NICs no bond wants: out of any bond and down.
+	// Extra NICs neither a bond nor the config wants: out of any bond and
+	// down.
 	for _, l := range links {
-		if !nicnames.IsExtra(l.Name) || memberOf[l.Name] != "" {
+		if !nicnames.IsExtra(l.Name) || memberOf[l.Name] != "" || wantNIC[l.Name] {
 			continue
 		}
 		cur := have[l.Name]
@@ -291,7 +306,16 @@ func (e Exec) Sync(w Want) ([]State, error) {
 		st.OK = err == nil
 		states = append(states, st)
 	}
-	if len(w.Bonds) > 0 && len(w.VLANs) > 0 {
+	for _, n := range w.NICs {
+		st := State{Name: n.Name, Kind: "nic"}
+		err := e.nic(n, have)
+		if err != nil {
+			st.Error = err.Error()
+		}
+		st.OK = err == nil
+		states = append(states, st)
+	}
+	if (len(w.Bonds) > 0 || len(w.NICs) > 0) && len(w.VLANs) > 0 {
 		// VLANs may sit on a bond just made: read the links again.
 		if out, err := e.run("-j", "-d", "addr", "show"); err == nil {
 			var again []link
@@ -376,6 +400,21 @@ func (e Exec) addrUp(name, want string, l link, ok bool) error {
 		}
 	}
 	return nil
+}
+
+// nic sets up an extra NIC used on its own: out of any bond (a bond that no
+// longer lists it released it already), its address, up.
+func (e Exec) nic(n NIC, have map[string]link) error {
+	l, ok := have[n.Name]
+	if !ok {
+		return fmt.Errorf("%s doesn't exist (add the vNIC: it is named within 10 s)", n.Name)
+	}
+	if l.Master != "" {
+		if _, err := e.run("link", "set", n.Name, "nomaster"); err != nil {
+			return err
+		}
+	}
+	return e.addrUp(n.Name, n.Addr, l, true)
 }
 
 // bond creates the bond if needed, enslaves its members (each must be down

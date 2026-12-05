@@ -30,6 +30,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/nfqueue"
 	"github.com/stevejboyle/sjb-os/internal/nft"
 	"github.com/stevejboyle/sjb-os/internal/nicaddr"
+	"github.com/stevejboyle/sjb-os/internal/nicnames"
 	"github.com/stevejboyle/sjb-os/internal/routes"
 	"github.com/stevejboyle/sjb-os/internal/stats"
 	"github.com/stevejboyle/sjb-os/internal/store"
@@ -280,6 +281,11 @@ func wantedNet(cfg *config.Config) netdev.Want {
 	}
 	for _, b := range cfg.Bonds {
 		w.Bonds = append(w.Bonds, netdev.Bond{Name: b.Name, Mode: b.ModeOf(), Members: slices.Clone(b.Members), Primary: b.Primary, Addr: addr[b.Name]})
+	}
+	for _, in := range cfg.Interfaces {
+		if nicnames.IsExtra(in.Name) { // an extra NIC on its own (0.9.20-r04)
+			w.NICs = append(w.NICs, netdev.NIC{Name: in.Name, Addr: in.Address})
+		}
 	}
 	for _, in := range cfg.Interfaces {
 		parent, id, ok := config.ParseVLAN(in.Name)

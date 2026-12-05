@@ -2,11 +2,13 @@
 // first three NICs mgmt, inside and outside (by PCI address); any further
 // physical Ethernet NIC gets the next free name nic3, nic4, ... in PCI
 // order, with a systemd .link file (matched by MAC) so the name survives
-// reboots. ngfwd runs it at start, before it applies the network config. A
-// NIC added while the appliance runs is named at the next start.
+// reboots. ngfwd runs it at start, before it applies the network config,
+// and again every 10 s, so a NIC added while the appliance runs is named
+// within seconds (0.9.20-r04).
 //
-// Extra NICs are only bond members in this release; internal/netdev keeps
-// every nicN that no bond uses administratively down.
+// An extra NIC is a bond member or (0.9.20-r04) an interface of its own;
+// internal/netdev keeps every nicN the config doesn't use administratively
+// down.
 package nicnames
 
 import (

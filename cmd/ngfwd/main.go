@@ -247,16 +247,18 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 		go d.RunGeoIPUpdates(context.Background())
 	}
 	// Extra NICs get their names before the network config goes in: bonds
-	// name them.
+	// and interfaces name them. A vNIC added later is named on the 10 s
+	// resync below (0.9.20-r04; before, at the next start).
+	var namer *nicnames.Namer
 	if nicLinkDir != "" && ipPath != "" {
-		n := nicnames.Namer{SysRoot: "/sys", LinkDir: nicLinkDir, Log: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) },
+		namer = &nicnames.Namer{SysRoot: "/sys", LinkDir: nicLinkDir, Log: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) },
 			Run: func(args ...string) error {
 				if out, err := exec.Command(ipPath, args...).CombinedOutput(); err != nil {
 					return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 				}
 				return nil
 			}}
-		if _, err := n.Apply(); err != nil {
+		if _, err := namer.Apply(); err != nil {
 			log.Warn("extra NICs not all named", "error", err)
 		}
 	}
@@ -267,7 +269,17 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 	// before networking), and networkd may drop them when it reconfigures a
 	// link, so keep putting them back.
 	go func() {
+		var lastNameErr string
 		for range time.Tick(10 * time.Second) {
+			if namer != nil {
+				// A NIC added while running: named (and kept down until the
+				// config uses it) on the next pass.
+				_, err := namer.Apply()
+				if e := fmt.Sprint(err); err != nil && e != lastNameErr {
+					log.Warn("extra NICs not all named", "error", err)
+				}
+				lastNameErr = fmt.Sprint(err)
+			}
 			d.ReconcileRoutes()
 		}
 	}()

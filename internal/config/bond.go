@@ -163,12 +163,11 @@ func (v *validator) bonds(c *Config, ifaces map[string]bool) {
 			v.add(p, "add the bond under interfaces too (set interface %s zone ...), or VLAN subinterfaces on it", b.Name)
 		}
 	}
+	// An extra NIC is a bond member or an interface of its own (a member
+	// listed under interfaces is refused above), never both.
 	for i, in := range c.Interfaces {
-		if nicnames.IsExtra(in.Name) {
-			v.add(fmt.Sprintf("interfaces[%d] %q", i, in.Name), "extra NICs are bond members only in this release (set bond lag1 members [ %s ... ])", in.Name)
-		}
-		if parent, _, vlan := ParseVLAN(in.Name); vlan && nicnames.IsExtra(parent) {
-			v.add(fmt.Sprintf("interfaces[%d] %q", i, in.Name), "VLANs go on the bond, not on a member")
+		if parent, _, vlan := ParseVLAN(in.Name); vlan && nicnames.IsExtra(parent) && member[parent] != "" {
+			v.add(fmt.Sprintf("interfaces[%d] %q", i, in.Name), "VLANs go on the bond (%s), not on a member", member[parent])
 		}
 	}
 }

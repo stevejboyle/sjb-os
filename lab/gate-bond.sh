@@ -10,6 +10,7 @@
 #   - LLDP: the servers' lldpd shows up in show lldp neighbors (on the bond
 #     members), and hears the firewall's hostname and SJB-OS description
 #   - rx-only: the firewall stops sending
+#   - an extra NIC on its own: zone, address, traffic; down again when unused
 #   - LLDP off: lldpd stopped, its file gone
 #   - bond removed: lag1 gone, members down and free
 # Linux only; needs root, nft, conntrack, ping and lldpd. There's no systemd
@@ -222,6 +223,22 @@ sleep 2
 tx() { lldpcli show statistics ports nic3 2>/dev/null | awk '/Transmitted/ {print $2}'; }
 before=$(tx); lldpcli update >/dev/null 2>&1; sleep 2; after=$(tx)
 check "rx-only: an update sends nothing on nic3 ($before -> $after)" test -n "$before" -a "$before" = "$after"
+
+# 4b. An extra NIC on its own (0.9.20-r04): nic5, the spare, as an
+# interface of its own with a zone and an address; out of the config, down
+# again.
+f=$(config standalone yes rx-only)
+awk '{print} /^interfaces:$/ && !done {print "  - name: nic5\n    zone: servers\n    address: 10.50.0.1/24"; done=1}' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+commit "$f" "nic5 on its own"
+srv ip link set s5 up
+srv ip addr add 10.50.0.10/24 dev s5
+check "standalone: nic5 up with its address" waitfor 5 bash -c 'ip -n ngfw-fw -4 addr show dev nic5 | grep -q 10.50.0.1/24 && ip -n ngfw-fw -o link show nic5 | grep -qE "[<,]UP[,>]"'
+check "standalone: nic5 in no bond" bash -c '! ip -n ngfw-fw -o link show nic5 | grep -q master'
+check "standalone: the server pings the firewall through nic5" waitfor 5 bash -c "$(declare -f reach srv); SRV=$SRV; reach 10.50.0.1"
+check "standalone: ngfwd reports nic5 OK" bash -c "curl -s --unix-socket $SOCK http://ngfwd/v1/netdev | python3 -c 'import json,sys; s=[d for d in json.load(sys.stdin) if d[\"name\"]==\"nic5\"]; sys.exit(0 if s and s[0][\"ok\"] and s[0][\"kind\"]==\"nic\" else 1)'"
+commit "$(config rxonly2 yes rx-only)" "nic5 out of the config"
+check "standalone: out of the config, nic5 down again" waitfor 5 bash -c '! ip -n ngfw-fw -o link show nic5 | grep -qE "[<,]UP[,>]"'
+srv ip addr del 10.50.0.10/24 dev s5
 
 # 5. LLDP off, then the bond removed.
 commit "$(config nolldp yes off)" "LLDP off"

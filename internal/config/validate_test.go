@@ -527,6 +527,23 @@ func TestBonds(t *testing.T) {
 	}
 }
 
+// An extra NIC that isn't a bond member is an interface of its own
+// (0.9.20-r04): zoned with an address, or a trunk carrying VLANs.
+func TestStandaloneNIC(t *testing.T) {
+	c := base()
+	c.Interfaces = append(c.Interfaces,
+		Interface{Name: "nic5", Zone: "users", Address: "10.50.0.1/24"},
+		Interface{Name: "nic6"}, Interface{Name: "nic6.40", Zone: "internet", Address: "10.60.40.1/24"})
+	if err := c.Validate(); err != nil {
+		t.Fatalf("standalone extra NICs: %v", err)
+	}
+	c.Bonds = []Bond{{Name: "lag1", Members: []string{"nic5", "nic7"}}}
+	c.Interfaces = append(c.Interfaces, Interface{Name: "lag1", Zone: "users"})
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "also listed under interfaces") {
+		t.Fatalf("a bond member can't also be an interface: %v", err)
+	}
+}
+
 func TestLLDP(t *testing.T) {
 	c := base()
 	c.Bonds = []Bond{{Name: "lag1", Members: []string{"nic3", "nic4"}}}

@@ -286,3 +286,32 @@ func TestSyncBondPrimaryKept(t *testing.T) {
 		t.Fatalf("calls %q, states %+v, %v", f.calls, states, err)
 	}
 }
+
+// An extra NIC the config uses on its own: out of any bond, its address,
+// up; the unused one stays down. Already in place: nothing to do.
+func TestSyncStandaloneNIC(t *testing.T) {
+	f := &seqIP{shows: []string{`[
+ {"ifname":"nic5","flags":[],"master":"lag9"},
+ {"ifname":"nic6","flags":["UP"]}
+]`}}
+	states, err := Exec{Run: f.run}.Sync(Want{NICs: []NIC{{Name: "nic5", Addr: "10.50.0.1/24"}, {Name: "nic8"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"link set nic6 down", // unused
+		"link set nic5 nomaster",
+		"addr add 10.50.0.1/24 dev nic5",
+		"link set nic5 up",
+	}
+	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
+	}
+	if len(states) != 2 || states[0].Kind != "nic" || !states[0].OK || states[1].OK || !strings.Contains(states[1].Error, "nic8 doesn't exist") {
+		t.Fatalf("states %+v", states)
+	}
+	steady := &seqIP{shows: []string{`[{"ifname":"nic5","flags":["UP"],"addr_info":[{"family":"inet","local":"10.50.0.1","prefixlen":24,"scope":"global"}]}]`}}
+	if _, err := (Exec{Run: steady.run}).Sync(Want{NICs: []NIC{{Name: "nic5", Addr: "10.50.0.1/24"}}}); err != nil || len(steady.calls) != 0 {
+		t.Fatalf("a NIC already in place changed: %q %v", steady.calls, err)
+	}
+}
