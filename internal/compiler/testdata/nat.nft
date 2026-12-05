@@ -9,21 +9,23 @@ table inet ngfw {
 
 	chain forward {
 		type filter hook forward priority filter; policy drop;
-		ct mark and 0x4000 == 0x4000 drop comment "denied connection"
+		ct label 2 drop comment "ips: blocked connection"
+		ct mark and 0x4000 == 0x4000 ct label 1 drop comment "denied connection"
+		ct mark and 0x4000 == 0x4000 ct direction reply drop comment "denied connection, recheck pending"
 		ct state established,related ct label 1 accept
 		ct state related accept
 		ct state established ct direction reply accept comment "rechecked on the client's next packet"
 		ct state invalid drop
 		iifname "outside" oifname "inside.40" ip daddr 172.16.40.10 meta l4proto tcp th dport 8443 ct state new log prefix "ngfw web-in allow "
-		iifname "outside" oifname "inside.40" ip daddr 172.16.40.10 meta l4proto tcp th dport 8443 counter ct mark set ct mark and 0x0000f7ff or 0x00010800 ct label set 1 accept comment "rule:web-in"
+		iifname "outside" oifname "inside.40" ip daddr 172.16.40.10 meta l4proto tcp th dport 8443 counter ct mark set ct mark and 0x0000b7ff or 0x00010800 ct label set 1 accept comment "rule:web-in"
 		iifname "outside" oifname "inside.40" ip daddr 172.16.40.30 meta l4proto udp th dport 27015-27020 ct state new log prefix "ngfw game-in allow "
-		iifname "outside" oifname "inside.40" ip daddr 172.16.40.30 meta l4proto udp th dport 27015-27020 counter ct mark set ct mark and 0x0000f7ff or 0x00020800 ct label set 1 accept comment "rule:game-in"
+		iifname "outside" oifname "inside.40" ip daddr 172.16.40.30 meta l4proto udp th dport 27015-27020 counter ct mark set ct mark and 0x0000b7ff or 0x00020800 ct label set 1 accept comment "rule:game-in"
 		iifname "outside" oifname "inside.40" ip daddr 172.16.40.25 meta l4proto tcp th dport 25 ct state new log prefix "ngfw mail-in allow "
-		iifname "outside" oifname "inside.40" ip daddr 172.16.40.25 meta l4proto tcp th dport 25 counter ct mark set ct mark and 0x0000f7ff or 0x00030800 ct label set 1 accept comment "rule:mail-in"
-		iifname "inside" oifname "inside.40" ip daddr 172.16.40.10 meta l4proto tcp th dport 8443 counter ct label set 1 accept comment "rule:inside-to-web"
-		iifname { "inside", "inside.40" } oifname "outside" counter ct label set 1 accept comment "rule:inside-out"
-		iifname "outside" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 drop comment "rule:deny-inbound"
-		ct mark set ct mark or 0x4000 counter comment "default-deny"
+		iifname "outside" oifname "inside.40" ip daddr 172.16.40.25 meta l4proto tcp th dport 25 counter ct mark set ct mark and 0x0000b7ff or 0x00030800 ct label set 1 accept comment "rule:mail-in"
+		iifname "inside" oifname "inside.40" ip daddr 172.16.40.10 meta l4proto tcp th dport 8443 counter ct mark set ct mark and 0xffffbfff ct label set 1 accept comment "rule:inside-to-web"
+		iifname { "inside", "inside.40" } oifname "outside" counter ct mark set ct mark and 0xffffbfff ct label set 1 accept comment "rule:inside-out"
+		iifname "outside" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:deny-inbound"
+		ct mark set ct mark or 0x4000 ct label set 1 counter comment "default-deny"
 	}
 
 	chain ips {
@@ -33,15 +35,15 @@ table inet ngfw {
 
 	chain ips_p0 {
 		comment "ips profile strict"
-		meta mark and 0x01000000 != 0 ct mark set ct mark or 0x4000 counter drop comment "ips:strict critical"
-		meta mark and 0x02000000 != 0 ct mark set ct mark or 0x4000 counter drop comment "ips:strict major"
-		meta mark and 0x04000000 != 0 ct mark set ct mark or 0x4000 counter drop comment "ips:strict minor"
+		meta mark and 0x01000000 != 0 ct mark set ct mark or 0x4000 ct label set 2 counter drop comment "ips:strict critical"
+		meta mark and 0x02000000 != 0 ct mark set ct mark or 0x4000 ct label set 2 counter drop comment "ips:strict major"
+		meta mark and 0x04000000 != 0 ct mark set ct mark or 0x4000 ct label set 2 counter drop comment "ips:strict minor"
 	}
 
 	chain ips_p1 {
 		comment "ips profile default"
-		meta mark and 0x01000000 != 0 ct mark set ct mark or 0x4000 counter drop comment "ips:default critical"
-		meta mark and 0x02000000 != 0 ct mark set ct mark or 0x4000 counter drop comment "ips:default major"
+		meta mark and 0x01000000 != 0 ct mark set ct mark or 0x4000 ct label set 2 counter drop comment "ips:default critical"
+		meta mark and 0x02000000 != 0 ct mark set ct mark or 0x4000 ct label set 2 counter drop comment "ips:default major"
 	}
 
 	chain ips_enforce {

@@ -5,7 +5,8 @@
 # verdict, or a ct mark (rule position, IPS tag), from the old policy.
 # Covers rule insertion, reordering, deletion, an IPS-profile change, a
 # manual rollback and an automatic rollback, and (7) that a rechecked deny
-# stops both directions of a connection whose server keeps sending.
+# stops both directions of a connection whose server keeps sending, and
+# (8) that a later commit allowing it lets it carry on.
 # Linux only; needs root, nft, conntrack and python3. Binaries from $BIN (./bin).
 set -uo pipefail
 
@@ -291,6 +292,10 @@ while True:
 EOF
 ip netns exec ngfw-inet python3 "$WORK/push.py" udp:7000 tcp:7001 tcp:7002 >/dev/null 2>&1 &
 PIDS+=($!)
+if [[ -n ${APPIDD:-} ]]; then
+	ip netns exec ngfw-fw "$APPIDD" >>"$WORK/appidd.log" 2>&1 &
+	PIDS+=($!)
+fi
 sleep 0.5
 push_cfg() { # push_cfg NAME [deny|nodeny|quarantine] [push|nopush]: rules users -> internet
 	local f=$WORK/$1.yaml
@@ -316,6 +321,9 @@ nat:
     type: masquerade
 rules:
 EOF
+		# APP_MODE=1: an application rule first, so the rules run in App
+		# Identification's mode (appidd, if $APPIDD runs it, settles the apps).
+		[[ ${APP_MODE:-} == 1 ]] && printf '  - name: no-p2p\n    from: [users]\n    to: [internet]\n    application: [bittorrent]\n    action: deny\n'
 		[[ $2 == deny ]] && printf '  - name: deny-push\n    from: [users]\n    to: [internet]\n    service: [push-udp, push-tcp]\n    action: deny\n'
 		[[ $2 == quarantine ]] && printf '  - name: deny-quarantined\n    from: [users]\n    to: [internet]\n    source: [quarantined]\n    action: deny\n'
 		[[ ${3:-push} == push ]] && printf '  - name: allow-push\n    from: [users]\n    to: [internet]\n    service: [push-udp, push-tcp]\n    action: allow\n'
@@ -355,6 +363,18 @@ flow flowing "NAT: keep session (masqueraded)" keep
 NAT0=$(natentry)
 [[ $NAT0 == *" 203.0.113.1" ]] && pass "NAT: keep session masqueraded to 203.0.113.1 ($NAT0)" || fail "keep session not masqueraded: '$NAT0'"
 
+if [[ ${APP_MODE:-} == 1 ]]; then
+	fwd=$(in_fw nft list chain inet ngfw forward)
+	[[ $fwd == *"jump allowed"* ]] &&
+		pass "app mode: the ruleset uses App Identification's policy" || fail "app mode: not in the ruleset"
+	if [[ -n ${APPIDD:-} ]]; then
+		poke keep
+		m=$(in_fw conntrack -L -p tcp --dport 7002 2>/dev/null | grep ESTABLISHED | grep -o 'mark=[0-9]*' | head -1 | cut -d= -f2)
+		(( (${m:-0} & 0x3000) == 0x3000 )) && pass "app mode: appidd settled the keep session (done + final, mark $m)" ||
+			fail "app mode: keep session not settled by appidd (mark ${m:-none})"
+	fi
+fi
+
 phase() { # phase LABEL CONFIG [setup-cmd]: run one deny case for UDP and TCP
 	local label=$1 cfg=$2; shift 2
 	commit "$ALLOW7" "push: allow"
@@ -389,6 +409,29 @@ NAT1=$(natentry)
 	fail "NAT entry changed: '$NAT0' -> '$NAT1'"
 phase quarantine "$(push_cfg quar7 quarantine)" fw tags register 10.10.1.10 quarantine -ttl 300s
 fw tags unregister 10.10.1.10 quarantine >/dev/null
+
+# 8. A rule's denial is checked again at the next recheck (0.9.20-r03), on
+# one fixed-port UDP flow (think IPsec NAT-T or WireGuard: the same ports,
+# no pause). A commit that keeps denying it: the server's packets stay
+# dropped while the recheck is pending, and after the client's packet too.
+# A commit that allows it again: the client's next packet passes the rules
+# and the flow carries on.
+commit "$ALLOW7" "push: allow"
+pull fixed udp 7000
+flow flowing "re-allow: fixed-port UDP flow before the deny" fixed
+commit "$(push_cfg deny7 deny)" "push: deny"
+poke fixed
+flow stopped "re-allow: denied (client's packet rechecked)" fixed
+commit "$(push_cfg deny8 deny nopush)" "push: still denied, another policy change"
+flow stopped "re-allow: deny kept by a new commit, recheck pending: server packets still dropped" fixed
+poke fixed
+flow stopped "re-allow: deny kept by a new commit, after the client's packet: still dropped" fixed
+denied udp 7000 fixed && pass "re-allow: still marked denied" || fail "re-allow: denied mark lost"
+commit "$ALLOW7" "push: allow again"
+flow stopped "re-allow: allowed again, before the client's next packet: server packets still dropped" fixed
+poke fixed
+flow flowing "re-allow: allowed again, after the client's packet: the same flow carries on" fixed
+denied udp 7000 fixed && fail "re-allow: still marked denied after the allow" || pass "re-allow: denied mark cleared by the allow"
 
 echo
 if (( FAILS > 0 )); then echo "SESSIONS GATE: $FAILS check(s) failed"; exit 1; fi

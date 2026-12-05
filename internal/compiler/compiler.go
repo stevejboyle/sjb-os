@@ -146,8 +146,8 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 
 	b.WriteString("\tchain forward {\n")
 	b.WriteString("\t\ttype filter hook forward priority filter; policy drop;\n")
+	c.deniedLines(&b)
 	if c.appMode {
-		fmt.Fprintf(&b, "\t\tct mark and 0x%x == 0x%x drop comment \"app-identification: denied once identified\"\n", DeniedBit, DeniedBit)
 		// Final connections checked under this policy pass; one a commit
 		// marked for a recheck (CheckedLabel cleared) goes through the rules
 		// again on its next packet in the original direction.
@@ -157,12 +157,6 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 		b.WriteString("\t\tct state established ct direction reply accept\n")
 		fmt.Fprintf(&b, "\t\tct state related ct mark set ct mark or 0x%x accept\n", FinalBit)
 	} else {
-		// A connection the IPS blocked, or one a rule denied (deny, reset
-		// or the default deny, which mark it denied): dropped both ways. A
-		// recheck sends the client's next packet through the rules; once
-		// they deny it, the server's packets stop too (the reply line
-		// below would otherwise keep passing them).
-		fmt.Fprintf(&b, "\t\tct mark and 0x%x == 0x%x drop comment \"denied connection\"\n", DeniedBit, DeniedBit)
 		// Connections checked under this policy pass. A commit (or a tag
 		// change) clears the label instead of flushing conntrack, so NAT and
 		// every connection's state stay: the client's next packet goes
@@ -201,7 +195,7 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 	// The default deny marks the connection denied too, so a rechecked
 	// connection no rule allows any more loses its replies as well. (A new
 	// connection dropped here is never confirmed, so the mark goes with it.)
-	fmt.Fprintf(&b, "\t\tct mark set ct mark or 0x%x counter comment \"default-deny\"\n", DeniedBit)
+	fmt.Fprintf(&b, "\t\t%s counter comment \"default-deny\"\n", deniedSet)
 	b.WriteString("\t}\n")
 	c.ips(&b)
 
@@ -225,7 +219,7 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 //	bit     11  log the session's end (logged allow rules; appidd)
 //	bit     12  classification done (appidd)
 //	bit     13  final: allowed with its application settled; fast path
-//	bit     14  denied (by a rule, the default deny or the IPS); dropped
+//	bit     14  denied (by a rule, the default deny or the IPS); see deniedLines
 //	bit     15  start already logged (logged allow rules log once)
 //	bits 16-31  rule position + 1 (logged allow rules and rules with an IPS
 //	            profile: appidd's end log, the IPS queue and its verdicts)
@@ -386,9 +380,36 @@ func IPSSeverityMark(severity string) uint32 {
 	}
 }
 
-// keepLow keeps the ct mark's low bits except the session-log bit when a
-// rule re-tags a connection.
-const keepLow = 0x0000ffff &^ SessionBit
+// keepLow keeps the ct mark's low bits except the session-log bit and the
+// denied bit when a rule re-tags (allows) a connection.
+const keepLow = 0x0000ffff &^ SessionBit &^ DeniedBit
+
+// IPSBlockedLabel is the conntrack label bit the IPS sets on a connection
+// it blocks. Unlike a rule's denial (DeniedBit) it never goes: no recheck
+// clears it and no rule lets the connection through again.
+const IPSBlockedLabel = 2
+
+// deniedSet marks a connection denied under the current policy (a deny, a
+// reset or the default deny): the denied bit plus the checked label.
+var deniedSet = fmt.Sprintf("ct mark set ct mark or 0x%x ct label set %d", DeniedBit, CheckedLabel)
+
+// deniedLines open the forward chain. A connection the IPS blocked is
+// dropped for good. One the rules denied (DeniedBit) is dropped both ways
+// while it carries the checked label, so under the policy that denied it.
+// A recheck clears the label: the server's packets stay dropped, and the
+// client's next packet goes through the rules again, which deny it once
+// more or, if they now allow it, clear the bit (keepLow, allowClear) and
+// it carries on.
+func (c *compiler) deniedLines(b *strings.Builder) {
+	if c.cfg.IPSActive() {
+		fmt.Fprintf(b, "\t\tct label %d drop comment \"ips: blocked connection\"\n", IPSBlockedLabel)
+	}
+	fmt.Fprintf(b, "\t\tct mark and 0x%x == 0x%x ct label %d drop comment \"denied connection\"\n", DeniedBit, DeniedBit, CheckedLabel)
+	fmt.Fprintf(b, "\t\tct mark and 0x%x == 0x%x ct direction reply drop comment \"denied connection, recheck pending\"\n", DeniedBit, DeniedBit)
+}
+
+// allowClear clears the denied bit on an allow that writes no rule tag.
+var allowClear = fmt.Sprintf("ct mark set ct mark and 0x%08x", ^uint32(DeniedBit))
 
 // CheckedLabel is the conntrack label bit (ct label) a connection carries
 // once the rules have let it through under the current policy. A commit
@@ -729,9 +750,11 @@ func (c *compiler) rule(r config.Rule) ([]string, error) {
 							parts = append(parts, fmt.Sprintf("ct mark set ct mark and 0x%08x or 0x%08x", keepLow, tag))
 						}
 						if r.Action != "allow" {
-							// Denied for good, both directions (dropped at the
-							// top of the chain), as with application rules.
-							parts = append(parts, fmt.Sprintf("ct mark set ct mark or 0x%x", DeniedBit))
+							// Denied under this policy, both directions
+							// (deniedLines), as with application rules.
+							parts = append(parts, deniedSet)
+						} else if c.ruleTag(r) == 0 {
+							parts = append(parts, allowClear)
 						}
 						parts = append(parts, v.verdict, fmt.Sprintf("comment \"rule:%s\"", r.Name))
 						lines = append(lines, strings.Join(parts, " "))
@@ -908,7 +931,7 @@ func (c *compiler) appModeLines(r config.Rule, match []string, v verdict, appMat
 			if r.Log {
 				stmts = append(stmts, logStmt)
 			}
-			stmts = append(stmts, fmt.Sprintf("ct mark set ct mark or 0x%x", DeniedBit), v.verdict, comment)
+			stmts = append(stmts, deniedSet, v.verdict, comment)
 			lines = append(lines, join(match, t, stmts))
 		}
 		return lines
@@ -1175,8 +1198,8 @@ func (c *compiler) ips(b *strings.Builder) {
 		fmt.Fprintf(b, "\t\tcomment \"ips profile %s\"\n", name)
 		for _, sev := range config.IPSSeverities {
 			if p.Action(sev) == config.IPSBlock {
-				fmt.Fprintf(b, "\t\tmeta mark and 0x%08x != 0 ct mark set ct mark or 0x%x counter drop comment \"ips:%s %s\"\n",
-					IPSSeverityMark(sev), DeniedBit, name, sev)
+				fmt.Fprintf(b, "\t\tmeta mark and 0x%08x != 0 ct mark set ct mark or 0x%x ct label set %d counter drop comment \"ips:%s %s\"\n",
+					IPSSeverityMark(sev), DeniedBit, IPSBlockedLabel, name, sev)
 			}
 		}
 		b.WriteString("\t}\n")
