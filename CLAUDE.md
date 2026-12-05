@@ -495,8 +495,14 @@ client's next packet goes through the rules again, server packets pass
 meanwhile. A deny, a reset and the default deny mark the connection denied
 (DeniedBit, in both rule modes; 0.9.20-r02), and the forward chain drops
 denied connections first, so once a recheck denies the client's packet the
-server's packets stop too (the reply line would otherwise pass them); a
-denied connection stays denied until it ends. Tag registration rechecks
+server's packets stop too (the reply line would otherwise pass them). The
+denial goes with the checked label (deniedLines): denied + label = dropped
+both ways; denied without it (a recheck) = replies dropped, the client's
+next packet meets the rules again, and an allow clears the bit (keepLow,
+allowClear), so a later commit can let it carry on (0.9.20-r03). The IPS
+sets IPSBlockedLabel (ct label 2) as well, which nothing clears. ngfwd's
+HTTP servers (mgmt socket, tag API, web UI) close keep-alive connections
+idle for 30 s (newServer, 0.9.20-r03). Tag registration rechecks
 the host's entries, daemon start all.
 lab/gate-sessions.sh checks this. Rules naming applications allow at most
 compiler.AppPendingPackets (40) packets of a connection before its app is

@@ -262,6 +262,9 @@ on Steve's own ESXi lab):
   denies stops in both directions, server packets included; a bond primary
   removed from the config is cleared in the kernel. Also a tlsd connection
   leak in ngfwd's health check.
+- Follow-ups (0.9.20-r03): a later commit that allows a denied connection
+  lets it carry on (fixed-port UDP flows were trapped), the IPS's blocks
+  stay for good, and ngfwd's HTTP servers close idle connections.
 - IPS (Suricata, Emerging Threats Open) on chosen allow rules, with
   per-rule profiles, a threat log, and exceptions for one signature by
   rule, client or server (0.9.12-r01).

@@ -110,7 +110,11 @@ The design below is the target. Phase 1 simplified it on purpose:
   client's next packet and keeps its NAT if still allowed. A deny, a reset
   or the default deny marks the connection denied, and the forward chain
   drops denied connections in both directions (0.9.20-r02), so once the
-  client's packet is denied the server's packets stop too.
+  client's packet is denied the server's packets stop too. The denial holds
+  under the policy that made it (the checked label): a later recheck keeps
+  the server's packets dropped and sends the client's next packet through
+  the rules again, and an allow clears the bit (0.9.20-r03). The IPS's
+  block is a separate label (2) no recheck clears.
 - With no committed config, `ngfwd` applies a forward default-deny.
 - The ruleset also has a fixed input chain (zoned interfaces may only ping
   the firewall) and, when configured, NAT chains: `prerouting_nat`

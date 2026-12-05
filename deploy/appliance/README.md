@@ -358,12 +358,16 @@ nothing. Then, in this order:
    nothing is deleted). On the client's next packet the connection meets
    the new rules as if new: if they still allow it, it carries on, with its
    NAT, its application and its IPS inspection; if they deny it, it stops in
-   both directions, including a server that keeps sending (a stream, UDP),
-   and stays stopped until it ends, even if a later commit allows it again.
+   both directions, including a server that keeps sending (a stream, UDP).
    The server's packets pass until then, so a deny takes effect within one
-   round trip of the client's next packet. (Before 0.9.20-r02 the server's
-   packets kept passing after the deny, when no application rule was
-   configured.) Management (mgmt) is never
+   round trip of the client's next packet. A denied connection is checked
+   again at the next commit too: the server's packets stay blocked, and if
+   the rules now allow it, it carries on from the client's next packet, the
+   same ports and all (an IPsec or WireGuard tunnel that never pauses, say).
+   A connection the IPS blocked stays blocked until it ends. (Before
+   0.9.20-r02 the server's packets kept passing after the deny when no
+   application rule was configured; in 0.9.20-r02 a denied connection
+   stayed denied even after an allow.) Management (mgmt) is never
    filtered and isn't affected. A commit whose compiled firewall ruleset is
    unchanged leaves connections alone. (Before 0.9.19-r02 ngfwd cleared the
    connection-tracking table instead, which also cut allowed connections
