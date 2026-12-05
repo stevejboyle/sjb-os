@@ -22,6 +22,7 @@ table inet ngfw {
 		iifname "inside" oifname "outside" meta l4proto tcp th dport 443 counter ct mark set ct mark and 0x0000b7ff or 0x00020800 ct label set 1 accept comment "rule:web-out"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport 443 ct state new log prefix "ngfw web-out allow "
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp th dport 443 counter ct mark set ct mark and 0x0000b7ff or 0x00020800 ct label set 1 accept comment "rule:web-out"
+		ct zone 65520 meta l4proto tcp ct mark set ct mark or 0x4000 ct label set 1 counter reject with tcp reset comment "default-deny"
 		ct mark set ct mark or 0x4000 ct label set 1 counter comment "default-deny"
 	}
 
@@ -51,7 +52,7 @@ table inet ngfw {
 		iifname { "inside", "outside" } meta l4proto icmp accept
 		meta mark and 0x40000000 != 0 meta l4proto tcp accept comment "decryption"
 		iifname { "inside", "outside" } counter drop comment "zone-to-firewall"
-		iifname "nic*" counter drop comment "extra NIC: bond members only"
+		iifname "nic*" counter drop comment "extra NIC: unzoned"
 	}
 
 	set decrypt_ready {

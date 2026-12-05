@@ -220,7 +220,7 @@ func (p *proxy) handle(c net.Conn) {
 		p.passThrough(ctx, c, raw, ev, client, server, dscp)
 		return
 	}
-	if p.learned.Has(hello.ServerName, server.Addr().String(), p.now()) {
+	if p.learned.Has(client.Addr().String(), hello.ServerName, server.Addr().String(), p.now()) {
 		ev.Decision, ev.Reason = logs.DecLearned, "its client rejected the firewall's certificate before (pinned app?)"
 		p.passThrough(ctx, c, raw, ev, client, server, dscp)
 		return
@@ -338,11 +338,19 @@ func (p *proxy) decrypt(ctx context.Context, st *state, c net.Conn, raw []byte, 
 		switch {
 		case !trusted:
 			fail(logs.DecBlocked, "the server's certificate "+why+": the client was shown the untrusted certificate and didn't accept it", lc, ls, up)
-		case clientRejected(err) && rule.Pinned == "exclude":
-			p.learned.Add(hello.ServerName, server.Addr().String(), p.now())
-			fail(logs.DecLearned, "the client rejected the firewall's certificate (pinned app, or the CA isn't installed on it): passed through from now on", lc, ls, up)
-		case clientRejected(err):
+		case clientRejection(err) == rejectAlert && rule.Pinned == "exclude":
+			p.learned.Add(client.Addr().String(), hello.ServerName, server.Addr().String(), p.now())
+			fail(logs.DecLearned, "the client rejected the firewall's certificate (pinned app, or the CA isn't installed on it): passed through for this client from now on", lc, ls, up)
+		case clientRejection(err) == rejectAlert:
 			fail(logs.DecBlocked, "the client rejected the firewall's certificate (pinned app, or the CA isn't installed on it)", lc, ls, up)
+		case clientRejection(err) == rejectAbandoned && rule.Pinned == "exclude":
+			// No certificate alert: a pinned app, or a client that timed out
+			// or reset. Learned only when it keeps happening.
+			if n, learned := p.learned.Strike(client.Addr().String(), hello.ServerName, server.Addr().String(), p.now()); learned {
+				fail(logs.DecLearned, fmt.Sprintf("the client abandoned the TLS handshake %d times in %s (pinned app?): passed through for this client from now on", n, decrypt.StrikeWindow), lc, ls, up)
+			} else {
+				fail(logs.DecFailed, fmt.Sprintf("the client abandoned the TLS handshake (%d of %d before this client and server are passed through): %s", n, decrypt.StrikesToLearn, short(err)), lc, ls, up)
+			}
 		default:
 			fail(logs.DecFailed, "TLS with the client failed: "+short(err), lc, ls, up)
 		}
@@ -400,29 +408,45 @@ func (p *proxy) verify(cs tls.ConnectionState, name string) (bool, string) {
 	return false, "failed the checks: " + short(err)
 }
 
-// clientRejected: the client turned the firewall's certificate down: an
-// alert about it, or it hung up mid-handshake. A TLS 1.3 client that sends
-// its alert before switching to the handshake keys (OpenSSL does) shows up
-// here as a record that won't decrypt ("bad record MAC").
-func clientRejected(err error) bool {
+// How a client's TLS handshake with tlsd failed: with a certificate alert
+// (it rejected the firewall's certificate; a TLS 1.3 client that sends its
+// alert before switching to the handshake keys, as OpenSSL does, shows up
+// here as a record that won't decrypt, "bad record MAC"), by abandoning it
+// (closed or reset with no alert: a pinned app, or a client that timed out
+// or reset on purpose), or otherwise.
+const (
+	rejectNone = iota
+	rejectAlert
+	rejectAbandoned
+)
+
+func clientRejection(err error) int {
 	s := err.Error()
 	for _, w := range []string{"unknown certificate authority", "bad certificate", "certificate unknown", "unsupported certificate", "access denied", "bad record MAC"} {
 		if strings.Contains(s, w) {
-			return true
+			return rejectAlert
 		}
 	}
-	return errors.Is(err, io.EOF) || strings.Contains(s, "connection reset")
+	if errors.Is(err, io.EOF) || strings.Contains(s, "connection reset") {
+		return rejectAbandoned
+	}
+	return rejectNone
 }
 
-// loopFailure says why the loop leg couldn't be opened. Only a connection
-// the forward chain refused is "blocked"; the loop's own address still being
-// in use (a TIME_WAIT socket from an earlier leg on the same client port)
-// is a failure, not a rule decision (openLoop has already retried once).
+// loopFailure says why the loop leg couldn't be opened. The firewall
+// answers a leg the rules refuse (deny, reset or the default deny) with a
+// reset, so only a refused connection is "blocked". Anything else (the
+// loop's own address still in use from an earlier leg's TIME_WAIT, a dial
+// that timed out, the far end never seeing it) is a failure, not a rule
+// decision (openLoop has already retried an address in use once).
 func loopFailure(err error) (decision, reason string) {
-	if addrInUse(err) {
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return logs.DecBlocked, "the security rules don't allow it"
+	case addrInUse(err):
 		return logs.DecFailed, "the loop's address is still in use (" + short(err) + ")"
 	}
-	return logs.DecBlocked, "the security rules don't allow it (" + short(err) + ")"
+	return logs.DecFailed, "the connection through the firewall's rules failed (" + short(err) + ")"
 }
 
 func addrInUse(err error) bool {

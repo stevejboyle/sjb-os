@@ -270,11 +270,42 @@ else
 	out=$(client old.example 203.0.113.10 "$WORK/sjb-ca.crt" /)
 	[[ $out == ERROR* ]] && pass "expired server certificate: a client trusting only the SJB-OS CA refuses it" || fail "expired: $out"
 
+	t0=$(date +%s.%N)
 	out=$(client shop.example 203.0.113.11 "$WORK/sjb-ca.crt" /)
+	dt=$(python3 -c "import sys; print(round($(date +%s.%N) - $t0, 2))")
 	[[ $out == ERROR* ]] && lastlog | grep -q '"decision":"blocked".*security rules' && pass "the security rules still deny decrypted traffic" || fail "deny: $out $(lastlog)"
+	# 0.9.20-r04: the loop leg is reset, so the client isn't kept waiting
+	# for tlsd's 5 s loop timeout.
+	python3 -c "import sys; sys.exit(0 if $dt < 1.5 else 1)" && pass "a deny rule on decrypted traffic closes the client at once (${dt} s)" || fail "deny on decrypted traffic took ${dt} s (want under 1.5 s)"
 
 	out=$(ip netns exec ngfw-users python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1); s.sendto(b"x", ("203.0.113.10", 443)); print("sent")')
 	grep -qE 'packets [1-9].*quic' <<<"$(in_fw nft list chain inet ngfw decrypt)" && pass "QUIC dropped for decrypted traffic" || fail "QUIC not dropped"
+
+	# 0.9.20-r04: a client that hangs up mid-handshake (no certificate alert;
+	# a timed-out client does that too) isn't taken for a pinned app at once.
+	# Two such handshakes leave the server decrypted; the third learns it,
+	# for that client only.
+	abandon() { ip netns exec ngfw-users python3 -c '
+import socket, ssl
+ctx = ssl.create_default_context(); i, o = ssl.MemoryBIO(), ssl.MemoryBIO()
+tls = ctx.wrap_bio(i, o, server_hostname="shop.example")
+try: tls.do_handshake()
+except ssl.SSLWantReadError: pass
+s = socket.create_connection(("203.0.113.10", 443), timeout=5); s.sendall(o.read())
+try: s.recv(1)
+except Exception: pass
+s.close()'; }
+	for n in 1 2; do
+		abandon; sleep 0.5
+		lastlog | grep -q '"decision":"failed".*abandoned' || fail "abandoned handshake $n not logged as failed: $(lastlog)"
+		out=$(client shop.example 203.0.113.10 "$WORK/sjb-ca.crt" /)
+		[[ $out == *"issuer: SJB-OS"* ]] && pass "after $n abandoned handshake(s) the server is still decrypted" || fail "abandoned $n: $out $(lastlog)"
+	done
+	abandon; sleep 0.5
+	lastlog | grep -q '"decision":"learned".*abandoned the TLS handshake 3 times' && pass "the third abandoned handshake learns it" || fail "third abandon: $(lastlog)"
+	learned=$(fw shell -c 'show decryption learned')
+	grep -qE '^10\.10\.1\.10 +shop\.example' <<<"$learned" && pass "learned for that client only (show decryption learned names it)" || fail "learned list: $learned"
+	fw shell -c 'request decryption learned clear' >/dev/null
 fi
 
 # ngfwd checks tlsd every 2 s; each check's connection must close (0.9.20-r02:

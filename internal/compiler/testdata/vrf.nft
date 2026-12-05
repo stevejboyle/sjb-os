@@ -30,7 +30,7 @@ table inet ngfw {
 		meta sdifname { "inside.20", "inside.30" } meta l4proto icmp accept
 		iifname { "inside", "outside" } counter drop comment "zone-to-firewall"
 		meta sdifname { "inside.20", "inside.30" } counter drop comment "zone-to-firewall"
-		iifname "nic*" counter drop comment "extra NIC: bond members only"
+		iifname "nic*" counter drop comment "extra NIC: unzoned"
 	}
 
 	chain vrf_zones {

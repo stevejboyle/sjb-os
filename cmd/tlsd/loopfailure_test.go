@@ -27,7 +27,8 @@ func TestLoopFailure(t *testing.T) {
 	}{
 		{inUse, logs.DecFailed},
 		{fmt.Errorf("x: %w", syscall.EADDRINUSE), logs.DecFailed},
-		{fmt.Errorf("the loop's far end never saw the connection"), logs.DecBlocked},
+		{fmt.Errorf("the loop's far end never saw the connection"), logs.DecFailed},
+		{&net.OpError{Op: "dial", Net: "tcp4", Err: os.ErrDeadlineExceeded}, logs.DecFailed}, // timed out: no rule decided
 		{fmt.Errorf("dial: %w", syscall.ECONNREFUSED), logs.DecBlocked},
 	} {
 		if got, reason := loopFailure(c.err); got != c.want {

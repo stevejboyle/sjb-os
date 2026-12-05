@@ -60,7 +60,7 @@ table inet ngfw {
 		ct state invalid drop
 		iifname { "inside", "outside", "inside.40" } meta l4proto icmp accept
 		iifname { "inside", "outside", "inside.40" } counter drop comment "zone-to-firewall"
-		iifname "nic*" counter drop comment "extra NIC: bond members only"
+		iifname "nic*" counter drop comment "extra NIC: unzoned"
 	}
 
 	set ifaddr_outside {

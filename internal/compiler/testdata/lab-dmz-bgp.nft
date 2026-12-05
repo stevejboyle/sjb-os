@@ -40,7 +40,7 @@ table inet ngfw {
 		iifname "inside" counter drop comment "trunk: untagged"
 		oifname "inside" counter drop comment "trunk: untagged"
 		iifname "inside.150" ip saddr @dag_quarantine counter log prefix "ngfw block-quarantined deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:block-quarantined"
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" ip saddr @dag_quarantine counter log prefix "ngfw block-quarantined deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:block-quarantined"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" ip saddr @dag_quarantine meta l4proto tcp counter log prefix "ngfw block-quarantined deny " ct mark set ct mark or 0x4000 ct label set 1 reject with tcp reset comment "rule:block-quarantined"
 		iifname "inside.150" oifname "outside" meta l4proto tcp ct mark and 0x7ff { 24, 35, 36, 37, 42, 55, 79, 88, 89, 115, 116, 117, 131, 148, 159, 161, 163, 172, 196, 206, 209, 215, 252, 259, 277, 290, 299, 300, 303, 304, 339, 344, 348, 384, 426, 427, 428, 429, 444, 445, 451, 454, 476, 477, 487, 488 } counter log prefix "ngfw block-risky-apps reset " ct mark set ct mark or 0x4000 ct label set 1 reject with tcp reset comment "rule:block-risky-apps"
 		iifname "inside.150" oifname "outside" ct mark and 0x7ff { 24, 35, 36, 37, 42, 55, 79, 88, 89, 115, 116, 117, 131, 148, 159, 161, 163, 172, 196, 206, 209, 215, 252, 259, 277, 290, 299, 300, 303, 304, 339, 344, 348, 384, 426, 427, 428, 429, 444, 445, 451, 454, 476, 477, 487, 488 } counter log prefix "ngfw block-risky-apps reset " ct mark set ct mark or 0x4000 ct label set 1 reject with icmpx type admin-prohibited comment "rule:block-risky-apps"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp ct mark and 0x7ff { 24, 35, 36, 37, 42, 55, 79, 88, 89, 115, 116, 117, 131, 148, 159, 161, 163, 172, 196, 206, 209, 215, 252, 259, 277, 290, 299, 300, 303, 304, 339, 344, 348, 384, 426, 427, 428, 429, 444, 445, 451, 454, 476, 477, 487, 488 } counter log prefix "ngfw block-risky-apps reset " ct mark set ct mark or 0x4000 ct label set 1 reject with tcp reset comment "rule:block-risky-apps"
@@ -74,13 +74,13 @@ table inet ngfw {
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto icmp ct mark and 0x8000 == 0 log prefix "ngfw ping-out allow " ct mark set ct mark or 0x8000
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto icmp counter ct mark set ct mark and 0x0000b7ff or 0x00080800 ct label set 1 jump allowed comment "rule:ping-out"
 		iifname "inside.150" oifname "outside" counter log prefix "ngfw deny-other-outbound deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:deny-other-outbound"
-		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" counter log prefix "ngfw deny-other-outbound deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:deny-other-outbound"
+		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "outside" meta l4proto tcp counter log prefix "ngfw deny-other-outbound deny " ct mark set ct mark or 0x4000 ct label set 1 reject with tcp reset comment "rule:deny-other-outbound"
 		iifname "inside.150" oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw inside-to-dmz allow " ct mark set ct mark or 0x8000
 		iifname "inside.150" oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000b7ff or 0x000a0800 ct label set 1 jump allowed comment "rule:inside-to-dmz"
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw inside-to-dmz allow " ct mark set ct mark or 0x8000
 		iifname "sjbd-c" ip dscp 1 oifname "sjbd-s" fib daddr oifname "inside.151" ip saddr 192.168.150.0/24 ip daddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000b7ff or 0x000a0800 ct label set 1 jump allowed comment "rule:inside-to-dmz"
 		iifname "inside.151" oifname "inside.150" counter log prefix "ngfw dmz-to-inside deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:dmz-to-inside"
-		iifname "sjbd-c" ip dscp 3 oifname "sjbd-s" fib daddr oifname "inside.150" counter log prefix "ngfw dmz-to-inside deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:dmz-to-inside"
+		iifname "sjbd-c" ip dscp 3 oifname "sjbd-s" fib daddr oifname "inside.150" meta l4proto tcp counter log prefix "ngfw dmz-to-inside deny " ct mark set ct mark or 0x4000 ct label set 1 reject with tcp reset comment "rule:dmz-to-inside"
 		iifname "inside.151" oifname "outside" ip saddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw dmz-out allow " ct mark set ct mark or 0x8000
 		iifname "inside.151" oifname "outside" ip saddr 192.168.151.0/24 counter ct mark set ct mark and 0x0000b7ff or 0x000c0800 ct label set 1 jump allowed comment "rule:dmz-out"
 		iifname "sjbd-c" ip dscp 3 oifname "sjbd-s" fib daddr oifname "outside" ip saddr 192.168.151.0/24 ct mark and 0x8000 == 0 log prefix "ngfw dmz-out allow " ct mark set ct mark or 0x8000
@@ -90,8 +90,9 @@ table inet ngfw {
 		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } ct mark and 0x8000 == 0 log prefix "ngfw web-to-dmz allow " ct mark set ct mark or 0x8000
 		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.151" ip daddr 192.168.151.0/24 meta l4proto tcp th dport { 80, 443 } counter ct mark set ct mark and 0x0000b7ff or 0x000d0800 ct label set 1 jump allowed comment "rule:web-to-dmz"
 		iifname "outside" oifname "inside.150" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:deny-inbound"
-		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.150" counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:deny-inbound"
+		iifname "sjbd-c" ip dscp 2 oifname "sjbd-s" fib daddr oifname "inside.150" meta l4proto tcp counter log prefix "ngfw deny-inbound deny " ct mark set ct mark or 0x4000 ct label set 1 reject with tcp reset comment "rule:deny-inbound"
 		counter log prefix "ngfw deny-all deny " ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:deny-all"
+		ct zone 65520 meta l4proto tcp ct mark set ct mark or 0x4000 ct label set 1 counter reject with tcp reset comment "default-deny"
 		ct mark set ct mark or 0x4000 ct label set 1 counter comment "default-deny"
 	}
 
@@ -124,7 +125,7 @@ table inet ngfw {
 		iifname { "inside.150", "inside.151", "outside" } meta l4proto icmp accept
 		meta mark and 0x40000000 != 0 meta l4proto tcp accept comment "decryption"
 		iifname { "inside.150", "inside.151", "outside" } counter drop comment "zone-to-firewall"
-		iifname "nic*" counter drop comment "extra NIC: bond members only"
+		iifname "nic*" counter drop comment "extra NIC: unzoned"
 	}
 
 	set decrypt_ready {

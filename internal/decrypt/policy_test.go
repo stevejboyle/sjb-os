@@ -52,20 +52,54 @@ func TestLearned(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "learned.json")
 	t0 := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	l := OpenLearned(path, time.Hour)
-	l.Add("app.example", "203.0.113.5", t0)
-	l.Add("old.example", "203.0.113.6", t0.Add(-50*time.Minute))
-	if !l.Has("app.example", "203.0.113.5", t0) || l.Has("app.example", "203.0.113.9", t0) {
+	l.Add("10.0.0.5", "app.example", "203.0.113.5", t0)
+	l.Add("10.0.0.5", "old.example", "203.0.113.6", t0.Add(-50*time.Minute))
+	if !l.Has("10.0.0.5", "app.example", "203.0.113.5", t0) || l.Has("10.0.0.5", "app.example", "203.0.113.9", t0) {
 		t.Fatal("learned by name and address")
 	}
-	if l.Has("old.example", "203.0.113.6", t0.Add(11*time.Minute)) {
+	if l.Has("10.0.0.6", "app.example", "203.0.113.5", t0) {
+		t.Fatal("learned for one client only: another client's traffic is still decrypted")
+	}
+	if l.Has("10.0.0.5", "old.example", "203.0.113.6", t0.Add(11*time.Minute)) {
 		t.Fatal("entries expire")
 	}
 	reopened := OpenLearned(path, time.Hour)
-	if es := reopened.List(t0); len(es) != 2 || es[0].ServerName != "old.example" {
+	if es := reopened.List(t0); len(es) != 2 || es[0].ServerName != "old.example" || es[0].Client != "10.0.0.5" {
 		t.Fatalf("persisted list: %+v", es)
 	}
 	if n := reopened.Clear(t0); n != 2 || len(OpenLearned(path, time.Hour).List(t0)) != 0 {
 		t.Fatalf("clear: %d", n)
+	}
+}
+
+// An abandoned handshake (no alert) learns only on the third within the
+// window; strikes older than the window don't count.
+func TestLearnedStrikes(t *testing.T) {
+	l := OpenLearned("", time.Hour)
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	for i, at := range []time.Duration{0, StrikeWindow + time.Minute, StrikeWindow + 2*time.Minute} {
+		if n, learned := l.Strike("10.0.0.5", "a.example", "203.0.113.5", t0.Add(at)); learned || n != []int{1, 1, 2}[i] {
+			t.Fatalf("strike %d: n %d learned %v (the first aged out)", i, n, learned)
+		}
+	}
+	if l.Has("10.0.0.5", "a.example", "203.0.113.5", t0.Add(StrikeWindow+2*time.Minute)) {
+		t.Fatal("two strikes must not learn")
+	}
+	if n, learned := l.Strike("10.0.0.5", "a.example", "203.0.113.5", t0.Add(StrikeWindow+3*time.Minute)); !learned || n != 3 {
+		t.Fatalf("third strike: n %d learned %v", n, learned)
+	}
+	if !l.Has("10.0.0.5", "a.example", "203.0.113.5", t0.Add(StrikeWindow+3*time.Minute)) || l.Has("10.0.0.9", "a.example", "203.0.113.5", t0.Add(StrikeWindow+3*time.Minute)) {
+		t.Fatal("learned for that client only")
+	}
+}
+
+// Entries from before 0.9.20-r04 had no client and covered everyone: they
+// are dropped.
+func TestLearnedOldEntriesDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "learned.json")
+	os.WriteFile(path, []byte(`[{"server_name":"shop.example","ip":"10.88.0.2","expires":"2099-01-01T00:00:00Z"}]`), 0o600)
+	if es := OpenLearned(path, time.Hour).List(time.Now()); len(es) != 0 {
+		t.Fatalf("old global entry kept: %+v", es)
 	}
 }
 

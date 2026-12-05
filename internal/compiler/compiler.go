@@ -195,6 +195,11 @@ func CompileWith(cfg *config.Config, tags map[string][]TagEntry, opt Options) (*
 	// The default deny marks the connection denied too, so a rechecked
 	// connection no rule allows any more loses its replies as well. (A new
 	// connection dropped here is never confirmed, so the mark goes with it.)
+	if c.decryptOn() {
+		// The default deny of a decryption loop leg: a reset back to tlsd
+		// (see loopDeny), counted with the default deny.
+		fmt.Fprintf(&b, "\t\tct zone %d meta l4proto tcp %s counter reject with tcp reset comment \"default-deny\"\n", LoopCTZone, deniedSet)
+	}
 	fmt.Fprintf(&b, "\t\t%s counter comment \"default-deny\"\n", deniedSet)
 	b.WriteString("\t}\n")
 	c.ips(&b)
@@ -694,14 +699,17 @@ func (c *compiler) rule(r config.Rule) ([]string, error) {
 
 	// Zone matches: one pair per ingress form, plus the decryption loop's
 	// form of the same zones (see decrypt.go) when traffic is decrypted.
-	type zonePair struct{ from, to string }
+	type zonePair struct {
+		from, to string
+		loop     bool // the decryption loop's form
+	}
 	var pairs []zonePair
 	for _, from := range froms {
-		pairs = append(pairs, zonePair{from, to})
+		pairs = append(pairs, zonePair{from, to, false})
 	}
 	if c.decryptOn() && !(isAny(r.From) && isAny(r.To)) {
 		if in, out, ok := c.loopZones(r.From, r.To); ok {
-			pairs = append(pairs, zonePair{in, out})
+			pairs = append(pairs, zonePair{in, out, true})
 		}
 	}
 	var lines []string
@@ -711,6 +719,9 @@ func (c *compiler) rule(r config.Rule) ([]string, error) {
 			for _, dst := range c.addrExprs(r.Destination, r.DestinationNegate, "daddr", r.Action) {
 				for _, svc := range c.svcTerms(r.Service) {
 					for _, v := range verdicts(r.Action, svc) {
+						if zp.loop && r.Action == "deny" {
+							v = loopDeny(svc)
+						}
 						parts := []string{}
 						for _, p := range []string{from, to} {
 							if p != "" {
@@ -1025,15 +1036,29 @@ func (c *compiler) input(b *strings.Builder) {
 	for _, z := range zoned {
 		fmt.Fprintf(b, "\t\t%s counter drop comment \"zone-to-firewall\"\n", z)
 	}
-	// Extra NICs (nic3, nic4, ...) are only ever bond members, whose
-	// traffic arrives as the bond's; one used any other way, or brought up
-	// by hand, gets nothing through to the firewall (netdev keeps unused
-	// ones down). It's unzoned, so nothing else here would stop it.
-	b.WriteString("\t\tiifname \"nic*\" counter drop comment \"extra NIC: bond members only\"\n")
+	// Extra NICs (nic3, nic4, ...): a bond member's traffic arrives as the
+	// bond's, and a zoned extra NIC (or its VLANs) is handled by the zone
+	// lines above. One the config doesn't zone (a trunk, or one brought up
+	// by hand) gets nothing through to the firewall (netdev keeps unused
+	// ones down); nothing else here would stop it.
+	b.WriteString("\t\tiifname \"nic*\" counter drop comment \"extra NIC: unzoned\"\n")
 	b.WriteString("\t}\n")
 }
 
 type verdict struct{ match, verdict string }
+
+// loopDeny is a deny rule's verdict for the decryption loop. The client's
+// TCP connection already ends at tlsd, so a silent drop of the loop leg
+// only kept tlsd (and the client) waiting for its dial to time out (5 s).
+// A reset goes back round the loop to tlsd's socket for the leg
+// (decrypt_reset), and tlsd closes the client's connection at once. Loop
+// legs are always TCP.
+func loopDeny(svc *svcTerm) verdict {
+	if svc == nil {
+		return verdict{match: "meta l4proto tcp", verdict: "reject with tcp reset"}
+	}
+	return verdict{verdict: "reject with tcp reset"}
+}
 
 func verdicts(action string, svc *svcTerm) []verdict {
 	switch action {

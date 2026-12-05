@@ -861,7 +861,7 @@ function lldpPanel(st) {
 
 const ifaceSpec = (devs, nics) => ({
   key: "interfaces", title: "Interfaces", singular: "interface",
-  note: "The NICs are mgmt, inside and outside; mgmt has no zone and is never filtered. NICs added to the VM are named nic3, nic4, ... at the next restart and are bond members only (Bonds below); add the bond here like a NIC. Add a VLAN as parent.id, e.g. inside.20 or lag1.30 (the port group must trunk VLANs: VLAN 4095). A NIC or bond with no zone that carries VLANs is a trunk: no address, untagged traffic dropped.",
+  note: "The NICs are mgmt, inside and outside; mgmt has no zone and is never filtered. NICs added to the VM are named nic3, nic4, ... within seconds; add one here like any NIC (a zone and address, or VLANs on it), or join several into a bond (Bonds below) and add the bond here. Add a VLAN as parent.id, e.g. inside.20 or lag1.30 (the port group must trunk VLANs: VLAN 4095). A NIC or bond with no zone that carries VLANs is a trunk: no address, untagged traffic dropped.",
   blank: () => ({ name: "", zone: "", address: "", vrf: "" }),
   columns: [
     ["Name", (i) => h("strong", {}, i.name)],
@@ -1341,8 +1341,8 @@ async function pageDecryption() {
       learned.length && can("decryption", "change") ? h("button", { onclick: () => confirmDialog("Decrypt these servers again?", "Their clients may fail again, and be learned again.",
         async () => { const r = await api("POST", "decryption/learned/clear", {}); toast(`${r.cleared} forgotten`); route(); }, "Clear") }, "Clear") : null),
       learned.length ? h("div", { class: "table-wrap" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["Server name", "Address", "Passed through until"].map((t) => h("th", {}, t)))),
-        h("tbody", {}, learned.map((e) => h("tr", {}, h("td", {}, e.server_name), h("td", { class: "mono" }, e.ip), h("td", {}, new Date(e.expires).toLocaleString()))))))
+        h("thead", {}, h("tr", {}, ["Client", "Server name", "Address", "Passed through until"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, learned.map((e) => h("tr", {}, h("td", { class: "mono" }, e.client), h("td", {}, e.server_name), h("td", { class: "mono" }, e.ip), h("td", {}, new Date(e.expires).toLocaleString()))))))
         : h("p", { class: "muted" }, "None: every client accepted the firewall's certificate.")),
     h("section", { class: "panel" }, h("h2", {}, "Before you decrypt"),
       h("ul", { class: "small" },

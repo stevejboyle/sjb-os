@@ -110,6 +110,7 @@ func showDecryptionLearned() error {
 		return err
 	}
 	var es []struct {
+		Client     string
 		ServerName string `json:"server_name"`
 		IP         string
 		Expires    time.Time
@@ -122,9 +123,9 @@ func showDecryptionLearned() error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "SERVER NAME\tADDRESS\tPASSED THROUGH UNTIL")
+	fmt.Fprintln(tw, "CLIENT\tSERVER NAME\tADDRESS\tPASSED THROUGH UNTIL")
 	for _, e := range es {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", e.ServerName, e.IP, e.Expires.Local().Format("2006-01-02 15:04"))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.Client, e.ServerName, e.IP, e.Expires.Local().Format("2006-01-02 15:04"))
 	}
 	return tw.Flush()
 }

@@ -36,7 +36,7 @@ table inet ngfw {
 		ct state invalid drop
 		iifname { "veth-users", "veth-inet" } meta l4proto icmp accept
 		iifname { "veth-users", "veth-inet" } counter drop comment "zone-to-firewall"
-		iifname "nic*" counter drop comment "extra NIC: bond members only"
+		iifname "nic*" counter drop comment "extra NIC: unzoned"
 	}
 
 	chain postrouting {

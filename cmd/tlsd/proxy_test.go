@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -95,7 +96,8 @@ type harness struct {
 	events chan logs.Decryption
 	up     net.Listener
 	taps   chan *tap
-	deny   bool
+	deny   bool // the rules refuse the loop leg (a reset)
+	stall  bool // the loop leg times out (no rule decided)
 }
 
 func newHarness(t *testing.T, mode string, upCert tls.Certificate, pki *testPKI, rule decrypt.PolicyRule, excl ...string) *harness {
@@ -118,6 +120,10 @@ func newHarness(t *testing.T, mode string, upCert tls.Certificate, pki *testPKI,
 			t.Errorf("loop dscp %d, want the zone's 3", dscp)
 		}
 		if h.deny {
+			// The firewall answers a leg the rules refuse with a reset.
+			return nil, &net.OpError{Op: "dial", Net: "tcp4", Err: syscall.ECONNREFUSED}
+		}
+		if h.stall {
 			return nil, errors.New("connection timed out")
 		}
 		a, b := net.Pipe()
@@ -309,6 +315,12 @@ func TestDeniedByRules(t *testing.T) {
 	if ev := h.event(t); ev.Decision != logs.DecBlocked || !strings.Contains(ev.Reason, "security rules") {
 		t.Fatalf("event %+v", ev)
 	}
+	// A leg that only timed out (load, say) is a failure, not a block.
+	h.deny, h.stall = false, true
+	h.get(t, "shop.example", roots(h.cas.Trusted.Cert), "/")
+	if ev := h.event(t); ev.Decision != logs.DecFailed || strings.Contains(ev.Reason, "don't allow") {
+		t.Fatalf("timed-out leg: %+v", ev)
+	}
 }
 
 func TestNotTLS(t *testing.T) {
@@ -392,5 +404,61 @@ func TestInspectableALPN(t *testing.T) {
 		if got := strings.Join(inspectableALPN(in), ","); got != c.want {
 			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// abandon sends a real ClientHello for name, waits for tlsd's answer to
+// start, and hangs up without an alert: what a client that timed out does.
+func (h *harness) abandon(t *testing.T, name string) {
+	t.Helper()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			h.p.handle(c)
+		}
+	}()
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Capture the hello a real client sends, then replay it alone.
+	a, b := net.Pipe()
+	go tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
+	hello := make([]byte, 16384)
+	n, _ := b.Read(hello)
+	a.Close()
+	raw.Write(hello[:n])
+	raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+	raw.Read(make([]byte, 1)) // tlsd's ServerHello: it's decrypting
+	raw.Close()
+}
+
+// A client that abandons the handshake (no certificate alert) isn't taken
+// for a pinned app at once: the server stays decrypted until the third
+// abandoned handshake within the window, and then only for that client.
+func TestAbandonedHandshakeStrikes(t *testing.T) {
+	pki := newPKI(t)
+	h := newHarness(t, decrypt.ModeDecrypt, pki.leaf(t, "shop.example", time.Now().Add(48*time.Hour)), pki, defaultRule)
+	for i := 1; i <= 2; i++ {
+		h.abandon(t, "shop.example")
+		if ev := h.event(t); ev.Decision != logs.DecFailed || !strings.Contains(ev.Reason, "abandoned") {
+			t.Fatalf("abandoned handshake %d: %+v", i, ev)
+		}
+		// Still decrypted for this client.
+		if _, cert, err := h.get(t, "shop.example", roots(h.cas.Trusted.Cert), "/"); err != nil || cert.Issuer.CommonName != h.cas.Trusted.Cert.Subject.CommonName {
+			t.Fatalf("after %d abandoned handshake(s) the server must still be decrypted: %v", i, err)
+		}
+		if ev := h.event(t); ev.Decision != logs.DecDecrypted {
+			t.Fatalf("event %+v", ev)
+		}
+	}
+	h.abandon(t, "shop.example")
+	if ev := h.event(t); ev.Decision != logs.DecLearned || !strings.Contains(ev.Reason, "for this client") {
+		t.Fatalf("third abandoned handshake: %+v", ev)
+	}
+	if es := h.p.learned.List(time.Now()); len(es) != 1 || es[0].Client != "127.0.0.1" {
+		t.Fatalf("learned for the client only: %+v", es)
 	}
 }

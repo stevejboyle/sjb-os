@@ -149,16 +149,21 @@ func ReadList(r io.Reader) []string {
 }
 
 // Learned remembers servers whose clients rejected the firewall's
-// certificate (pinned apps), so they pass through from then on.
+// certificate (pinned apps), so they pass through from then on. Each entry
+// is for one client and one server (name and address): one client's
+// failure never stops decryption of that server for the others. Entries
+// from before 0.9.20-r04 (no client) are dropped when the list is loaded.
 type Learned struct {
-	mu   sync.Mutex
-	path string
-	ttl  time.Duration
-	m    map[string]time.Time // "name|ip" -> expiry
+	mu      sync.Mutex
+	path    string
+	ttl     time.Duration
+	m       map[string]time.Time   // "client|name|ip" -> expiry
+	strikes map[string][]time.Time // ambiguous failures, in memory only
 }
 
-// LearnedEntry is one learned server.
+// LearnedEntry is one learned client and server.
 type LearnedEntry struct {
+	Client     string    `json:"client"`
 	ServerName string    `json:"server_name"`
 	IP         string    `json:"ip"`
 	Expires    time.Time `json:"expires"`
@@ -167,15 +172,30 @@ type LearnedEntry struct {
 // LearnedTTL is how long a learned server stays excluded.
 const LearnedTTL = 24 * time.Hour
 
+// A handshake the client merely abandoned (a disconnect or a reset, no
+// certificate alert) says little: a pinned app may do it, but so does a
+// client that timed out under load, or one that resets on purpose to get a
+// server passed through. Such a client and server are learned only after
+// StrikesToLearn of them within StrikeWindow.
+const (
+	StrikesToLearn = 3
+	StrikeWindow   = 10 * time.Minute
+)
+
+func learnedKey(client, name, ip string) string { return client + "|" + name + "|" + ip }
+
 // OpenLearned loads the learned list from path ("" = memory only).
 func OpenLearned(path string, ttl time.Duration) *Learned {
-	l := &Learned{path: path, ttl: ttl, m: map[string]time.Time{}}
+	l := &Learned{path: path, ttl: ttl, m: map[string]time.Time{}, strikes: map[string][]time.Time{}}
 	if path != "" {
 		if data, err := os.ReadFile(path); err == nil {
 			var es []LearnedEntry
 			if json.Unmarshal(data, &es) == nil {
 				for _, e := range es {
-					l.m[e.ServerName+"|"+e.IP] = e.Expires
+					if e.Client == "" {
+						continue // learned for every client by an older version
+					}
+					l.m[learnedKey(e.Client, e.ServerName, e.IP)] = e.Expires
 				}
 			}
 		}
@@ -183,20 +203,61 @@ func OpenLearned(path string, ttl time.Duration) *Learned {
 	return l
 }
 
-// Add remembers a server.
-func (l *Learned) Add(name, ip string, now time.Time) {
+// Add learns a client and server at once (the client sent a certificate
+// alert).
+func (l *Learned) Add(client, name, ip string, now time.Time) {
 	l.mu.Lock()
-	l.m[name+"|"+ip] = now.Add(l.ttl)
+	k := learnedKey(client, name, ip)
+	l.m[k] = now.Add(l.ttl)
+	delete(l.strikes, k)
 	l.saveLocked(now)
 	l.mu.Unlock()
 }
 
-// Has reports whether a server is learned and not expired.
-func (l *Learned) Has(name, ip string, now time.Time) bool {
+// Strike counts an abandoned handshake and learns the client and server
+// once there have been StrikesToLearn within StrikeWindow. It returns the
+// count in the window, and whether that learned it.
+func (l *Learned) Strike(client, name, ip string, now time.Time) (int, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	exp, ok := l.m[name+"|"+ip]
+	k := learnedKey(client, name, ip)
+	var kept []time.Time
+	for _, t := range l.strikes[k] {
+		if now.Sub(t) < StrikeWindow {
+			kept = append(kept, t)
+		}
+	}
+	kept = append(kept, now)
+	if len(kept) < StrikesToLearn {
+		l.strikes[k] = kept
+		// Bound memory: drop other keys whose strikes have all aged out.
+		if len(l.strikes) > 4096 {
+			for o, ts := range l.strikes {
+				if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= StrikeWindow {
+					delete(l.strikes, o)
+				}
+			}
+		}
+		return len(kept), false
+	}
+	delete(l.strikes, k)
+	l.m[k] = now.Add(l.ttl)
+	l.saveLocked(now)
+	return len(kept), true
+}
+
+// Has reports whether a client and server are learned and not expired.
+func (l *Learned) Has(client, name, ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	exp, ok := l.m[learnedKey(client, name, ip)]
 	return ok && now.Before(exp)
+}
+
+func splitKey(k string) LearnedEntry {
+	client, rest, _ := strings.Cut(k, "|")
+	name, ip, _ := strings.Cut(rest, "|")
+	return LearnedEntry{Client: client, ServerName: name, IP: ip}
 }
 
 // List returns the live entries, soonest expiry first.
@@ -208,19 +269,20 @@ func (l *Learned) List(now time.Time) []LearnedEntry {
 		if !now.Before(exp) {
 			continue
 		}
-		name, ip, _ := strings.Cut(k, "|")
-		out = append(out, LearnedEntry{ServerName: name, IP: ip, Expires: exp})
+		e := splitKey(k)
+		e.Expires = exp
+		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].Expires.Equal(out[j].Expires) {
 			return out[i].Expires.Before(out[j].Expires)
 		}
-		return out[i].ServerName+out[i].IP < out[j].ServerName+out[j].IP
+		return out[i].Client+out[i].ServerName+out[i].IP < out[j].Client+out[j].ServerName+out[j].IP
 	})
 	return out
 }
 
-// Clear forgets everything.
+// Clear forgets everything, strikes included.
 func (l *Learned) Clear(now time.Time) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -231,6 +293,7 @@ func (l *Learned) Clear(now time.Time) int {
 		}
 	}
 	l.m = map[string]time.Time{}
+	l.strikes = map[string][]time.Time{}
 	l.saveLocked(now)
 	return n
 }
@@ -245,8 +308,9 @@ func (l *Learned) saveLocked(now time.Time) {
 			delete(l.m, k)
 			continue
 		}
-		name, ip, _ := strings.Cut(k, "|")
-		es = append(es, LearnedEntry{ServerName: name, IP: ip, Expires: exp})
+		e := splitKey(k)
+		e.Expires = exp
+		es = append(es, e)
 	}
 	data, _ := json.Marshal(es)
 	writeFile(l.path, data, 0o600, NoOwner)
