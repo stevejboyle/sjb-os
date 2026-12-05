@@ -191,8 +191,10 @@ internal/netdev/    VRF devices (vrf-<name>), bonds (all kind bond: active-backu
                     subinterfaces (parent.id): created at commit, re-synced
                     every 10 s (a primary dropped from the config is cleared
                     in sysfs, which ip can't do); owns only those (never mgmt/inside/outside/
-                    vrf-mgmt); keeps every nicN no bond uses down and
-                    unenslaved; the compiler drops input on iifname "nic*"
+                    vrf-mgmt); a standalone extra NIC (Want.NICs) gets its
+                    address and comes up; every nicN the config doesn't use
+                    is kept down and unenslaved; the compiler drops input on
+                    an unzoned iifname "nic*"
 internal/nicnames/  names extra NICs nic3, nic4, ... (ngfwd -nic-link-dir)
 internal/lldp/      LLDP: config -> /etc/lldpd.d/sjb-os.conf, neighbours from
                     lldpcli json0; lldpd's unit drop-in makes that file a

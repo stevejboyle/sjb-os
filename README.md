@@ -39,8 +39,8 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 ## The evidence
 
-- **Time:** 28 days of calendar time (2026-11-08 to 2026-12-05, 63
-  releases through 0.9.20-r03) and about 44.35 hours of Steve's active
+- **Time:** 28 days of calendar time (2026-11-08 to 2026-12-05, 64
+  releases through 0.9.20-r04) and about 44.35 hours of Steve's active
   time. The first milestone took nine days (to 0.9.9-r08, 38 releases)
   and 27.3 hours, of which 22.9 took it to its first full release
   (0.9.9-r03) and 0.6 went on TLS decryption (0.9.9-r04 to r06). The
@@ -84,7 +84,7 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
   `deploy/appliance/soak-test.sh` runs the appliance under continuous
   traffic, monitoring, commits and failures for a set time (20 minutes by
   default, 24 hours for the long run), recording resource use.
-- **Releases:** 63 through 2026-12-05 (0.9.20-r03); the 38 in the first
+- **Releases:** 64 through 2026-12-05 (0.9.20-r04); the 38 in the first
   nine days (through 0.9.9-r08) were each gated by the boot test. Since r08,
   version bumps and the r10 fix get the boot test, and other revisions
   run the tests that cover their change. The public history starts at
@@ -95,7 +95,7 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 | | Built the usual way (estimate) | Built with AI (from the record) |
 | --- | --- | --- |
-| Time to build | About 16 months | 28 days, Nov 8 to Dec 5, 2026 (to 0.9.20-r03) |
+| Time to build | About 16 months | 28 days, Nov 8 to Dec 5, 2026 (to 0.9.20-r04) |
 | People | One specialist, or about eight engineers | One person directing AI |
 | Human hours | 3,100 to 19,100 engineering hours | About 44.35 hours over those 28 days (27.3 in the first nine), estimated from the session transcripts |
 | Cost | $460,000 to $1.8 million in salary and benefits | A $20/month Claude Pro plan ($760 of tokens at API list prices) |
