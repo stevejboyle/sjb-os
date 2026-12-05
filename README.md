@@ -313,18 +313,24 @@ log storage and search beyond the appliance's own journal (logs can be
 forwarded to a SIEM, which stores them), IPv6, inbound (server) TLS decryption. Nothing has
 been independently security-tested.
 
-**Toward 1.0.** The version goes to 1.0 once these are done:
+**Toward 1.0.** The plan, in order:
 
-- **Testing:**
-  - a 24-hour soak of 0.9.20-r04 in QEMU (running now);
-  - a soak on a vSphere test VM;
-  - the IPS's blocks with Suricata running;
-  - bonds and standalone extra NICs on real ESXi;
-  - TLS baselines and installs under load.
-- **Two features:** WireGuard VPN (remote access, then site-to-site), and
-  directory sign-in (LDAP or RADIUS, then SAML/OIDC for the web UI).
-- **The 1.0 build itself:** like every version bump, the full boot tests,
-  both upgrading the last release's image and booting the new OVA fresh.
+1. **Soaks:** 24 hours of 0.9.20-r04 in QEMU (running now), and a soak on a
+   vSphere test VM.
+2. **0.9.20-r05, the remaining tests:**
+   - the IPS's blocks with Suricata running;
+   - bonds and standalone extra NICs on real ESXi;
+   - TLS baselines and installs under load;
+   - fixes for anything they turn up.
+3. **0.9.21-r01:** WireGuard VPN (remote access, then site-to-site).
+4. **0.9.22-r01:** directory sign-in (LDAP or RADIUS, then SAML/OIDC for the
+   web UI).
+5. **Review:** a full review with ChatGPT, the tests it calls for, and every
+   document brought up to date, with 0.9.22-r02 if the review needs fixes.
+6. **1.0.0-r00.**
+
+Each version bump (0.9.21, 0.9.22, 1.0.0) gets the full boot tests: the
+last release's image upgraded, and the new OVA booted fresh.
 
 The original build plan, for reference:
 
