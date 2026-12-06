@@ -7,7 +7,7 @@
 #   DURATION: e.g. 20m (the default, for routine runs), 2h, 24h.
 #   SOAK_INTERVAL: seconds per round (default 60).
 #   SOAK_OUT: where the results go (default build/soak-<time>).
-# Needs what boot-test.sh needs (qemu-system-x86_64, sshpass, curl,
+# Needs what boot-test.sh needs (qemu-system-x86_64, curl,
 # python3) plus net-snmp's snmpget (nix shell nixpkgs#net-snmp).
 #
 # Every round:
@@ -85,6 +85,18 @@ done
 for _ in $(seq 60); do grep -aq 'initial password: ' "$LOG" && break; sleep 1; done
 PW=$(grep -ao 'initial password: [A-Za-z0-9]*' "$LOG" | tail -1 | awk '{print $3}')
 [[ -n $PW ]] || { echo "no admin password on the console"; exit 1; }
+# Password logins go through ssh's own askpass hook, not sshpass: on a busy
+# Mac, sshpass 1.10 sent a wrong password on 24 of 60 logins (2026-12-06),
+# enough to fail a check through five retries. The password stays in the
+# environment of the one command, never in a file; one prompt per try, so a
+# wrong password costs one failure towards the lockout, not three.
+ASKPASS=$WORK/askpass
+printf '#!/bin/sh\nprintf "%%s\\n" "$SJB_LOGIN_PW"\n' >"$ASKPASS" && chmod 700 "$ASKPASS"
+pwlogin() {
+	local pw=$1 cmd=$2
+	shift 2
+	SJB_LOGIN_PW=$pw SSH_ASKPASS=$ASKPASS SSH_ASKPASS_REQUIRE=force "$cmd" -o NumberOfPasswordPrompts=1 "$@"
+}
 SSHOPTS=(-q -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30)
 retry255() {
 	local rc
@@ -97,7 +109,7 @@ retry255() {
 	return $rc
 }
 root_run() { retry255 ssh "${SSHOPTS[@]}" -i "$WORK/root_key" -o IdentitiesOnly=yes -o BatchMode=yes root@127.0.0.1 "$@"; }
-cli() { retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no admin@127.0.0.1 <<<"$1" 2>&1; }
+cli() { retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no admin@127.0.0.1 <<<"$1" 2>&1; }
 for _ in $(seq 20); do root_run true && break; sleep 3; done
 root_run true || { echo "no root login"; exit 1; }
 VERSION=$(root_run cat /etc/ngfw-version)

@@ -5,7 +5,7 @@
 # with the same subnet) and check first boot end to end. No VMware needed.
 # QEMU's software emulation is slow on Apple Silicon; allow several minutes.
 #
-# Needs qemu-system-x86_64, sshpass, curl, python3, net-snmp's client tools
+# Needs qemu-system-x86_64, curl, python3, net-snmp's client tools
 # (snmpget, snmpwalk), Docker (the SNMP trap receiver runs in a Debian
 # container), and Go plus the upgrade signing key for the upgrade checks
 # (run it inside `nix develop`).
@@ -87,6 +87,18 @@ for _ in $(seq 60); do grep -aq 'initial password: ' "$LOG" && break; sleep 1; d
 PW=$(grep -ao 'initial password: [A-Za-z0-9]*' "$LOG" | tail -1 | awk '{print $3}')
 [[ -n $PW ]] && pass "generated password shown on console" || fail "no password on console"
 
+# Password logins go through ssh's own askpass hook, not sshpass: on a busy
+# Mac, sshpass 1.10 sent a wrong password on 24 of 60 logins (2026-12-06),
+# enough to fail a check through five retries. The password stays in the
+# environment of the one command, never in a file; one prompt per try, so a
+# wrong password costs one failure towards the lockout, not three.
+ASKPASS=$WORK/askpass
+printf '#!/bin/sh\nprintf "%%s\\n" "$SJB_LOGIN_PW"\n' >"$ASKPASS" && chmod 700 "$ASKPASS"
+pwlogin() {
+	local pw=$1 cmd=$2
+	shift 2
+	SJB_LOGIN_PW=$pw SSH_ASKPASS=$ASKPASS SSH_ASKPASS_REQUIRE=force "$cmd" -o NumberOfPasswordPrompts=1 "$@"
+}
 # Emulated boots are slow and sshd can drop early connections; retry only
 # connection failures (ssh exit 255), never the remote command's own status.
 SSHOPTS=(-q -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30)
@@ -106,7 +118,7 @@ ROOTAUTH=(-i "$WORK/root_key" -o IdentitiesOnly=yes)
 root_run() { retry255 ssh "${SSHOPTS[@]}" "${ROOTAUTH[@]}" -o BatchMode=yes -o PreferredAuthentications=publickey root@127.0.0.1 "$@"; }
 # The admin account: password login, which lands in the captive CLI; "$*"
 # is a CLI command.
-cli_run() { retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" "$*"; }
+cli_run() { retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" "$*"; }
 
 for _ in $(seq 10); do root_run true && break; sleep 3; done
 if root_run true; then
@@ -222,7 +234,7 @@ if [[ -n $NEWBUNDLE ]]; then
 		ps=$(pkstatus)
 		[[ $ver == *"REBOOT REQUIRED: kernel"* && $ver == *"OS packages: "*" updated ("* && $ps == *'"reboot_required": true'* ]] &&
 			pass "show version: OS packages updated, reboot required for kernel $NEWK (running $BASE_K)" || fail "reboot flag: ${ver: -400}"
-		out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system reboot
+		out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system reboot
 yes
 exit
 ' 2>&1)
@@ -258,7 +270,7 @@ exit
 	# removes its file and the bond, and leaves the members down.
 	for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' lldpd" 2>/dev/null) == installed ]] && break; sleep 2; done
 	script=$'configure\nset application-group rbtest member [ youtube category:vpn ]\nset bond lag1 members [ nic3 nic4 ]\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset lldp enabled on\ncommit -m "boot test: before rollback to base"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 20); do [[ $(root_run systemctl is-active lldpd) == active ]] && break; sleep 1; done
 	pre="$(root_run 'cat /sys/class/net/lag1/bonding/slaves 2>&1') $(root_run systemctl is-active lldpd)"
 	before=$(root_run 'cat /var/lib/ngfw/running')
@@ -390,7 +402,7 @@ qmon "block_resize d0 $(( (cur * 512 >> 30) + 4 ))G" >/dev/null
 for _ in $(seq 10); do root_run 'echo 1 > /sys/class/block/sda/device/rescan'; ds=$(cli_run show system disk); [[ $ds == *"not used:"* ]] && break; sleep 1; done
 [[ $ds == *"not used: 4.0 GB"*"request system disk grow"* ]] && pass "the disk enlarged by 4 GB while running: show system disk says 4 GB isn't in use and how to grow" || fail "unused space: $ds"
 before=$(root_gb)
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system disk grow\nyes\nexit\n' 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system disk grow\nyes\nexit\n' 2>&1)
 after=$(root_gb)
 api=$(root_run "curl -sk --unix-socket /run/ngfw/ngfwd.sock http://x/v1/system/disk")
 ((after >= before + 3)) && [[ $out == *"root filesystem grown"* && $api == *'"unallocated_bytes":0'* && $(root_run systemctl is-active ngfwd) == active ]] &&
@@ -405,7 +417,7 @@ root_run "grep -q 'Apache License' /usr/share/sjb-os/licenses/LICENSE && grep -q
 	pass "license, notice, third-party notices and the corresponding-source manifest in /usr/share/sjb-os/licenses" || fail "license files missing: $(root_run 'ls /usr/share/sjb-os/licenses' 2>&1)"
 root_run "grep -q 'Stops Junk at the Border' /etc/issue && grep -q 'login: admin' /etc/issue" && pass "console login banner has the SJB-OS mark" || fail "/etc/issue not branded: $(root_run cat /etc/issue)"
 # The client only prints the server's banner at LogLevel INFO or above.
-banner=$(sshpass -p "$PW" ssh -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+banner=$(pwlogin "$PW" ssh -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 	-o LogLevel=INFO "$ADMIN@127.0.0.1" true 2>&1)
 sshd_banner=$(root_run sshd -T | grep -i '^banner')
 echo "  sshd effective: $sshd_banner"
@@ -426,15 +438,15 @@ groups=$(root_run id -nG "$ADMIN")
 [[ $(root_run getent passwd "$ADMIN" | cut -d: -f7) == /usr/lib/sjb-os/login-shell ]] &&
 	pass "$ADMIN's console login shell is the CLI shim" || fail "$ADMIN shell: $(root_run getent passwd "$ADMIN")"
 echo hello >"$WORK/hello.txt"
-sshpass -p "$PW" scp -q -P "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+pwlogin "$PW" scp -q -P "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 	-o PubkeyAuthentication=no "$WORK/hello.txt" "$ADMIN@127.0.0.1":/tmp/ 2>/dev/null &&
 	fail "scp as $ADMIN succeeded" || pass "file transfer as $ADMIN refused"
-sshpass -p "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no -o BatchMode=no root@127.0.0.1 true 2>/dev/null &&
+pwlogin "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no -o BatchMode=no root@127.0.0.1 true 2>/dev/null &&
 	fail "root password login over SSH succeeded" || pass "root cannot log in over SSH with a password"
 if [[ $DEPLOYKEY == 1 ]]; then
 	# The console password is the one from the deploy settings (checked
 	# against the shadow hash; root can't use a password over SSH).
-	sshpass -p "$ROOTPW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no -o BatchMode=no root@127.0.0.1 true 2>/dev/null &&
+	pwlogin "$ROOTPW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no -o BatchMode=no root@127.0.0.1 true 2>/dev/null &&
 		fail "root logged in over SSH with the console password" || true
 	m=$(root_run "perl -e 'my \$h=(getpwnam(\"root\"))[1]; print crypt(\$ARGV[0], \$h) eq \$h ? \"match\" : \"no\"' '$ROOTPW'")
 	[[ $(root_run "passwd -S root") == *" P "* && $m == match ]] &&
@@ -443,25 +455,25 @@ else
 	root_run "passwd -S root" | grep -q ' P ' && pass "root console password kept from the base image" || fail "root console password"
 fi
 cli_run show running >"$WORK/running.yaml"
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" load <"$WORK/running.yaml")
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" load <"$WORK/running.yaml")
 [[ $out == *"candidate updated"* ]] && pass "config loads through the CLI from stdin" || fail "CLI load: $out"
 keys=$(cli_run show api-keys)
 [[ $keys == *"$KEY"* ]] && pass "CLI shows the tag API key (root-only file)" || fail "show api-keys: $keys"
 
 # --- configuration mode ------------------------------------------------------------
 script=$'configure\nset address cli-test cidr 192.0.2.77\nset rule cli-rule from inside to outside source cli-test\nset rule cli-rule action deny log yes\nmove rule cli-rule top\nshow rule cli-rule\ncommit -m "from configure mode"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 first=$(root_run nft list chain inet ngfw forward | grep -m1 'comment "rule:' | grep -o 'rule:[a-z-]*')
 [[ $out == *"committed revision"* && $first == rule:cli-rule ]] &&
 	pass "configure mode: set, move to top, commit (cli-rule is first in the ruleset)" || fail "configure mode: $first / $out"
 script=$'configure\nrename address cli-test cli-host\ndelete rule cli-rule\ndelete address cli-host\ncommit -m "cleanup"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $out == *"committed revision"* && $(cli_run show running) != *cli-* ]] &&
 	pass "configure mode: rename and delete, committed" || fail "configure cleanup: $out"
 
 # --- publishing a server (port forward, static NAT) -------------------------------
 script=$'configure\nset address nat-srv cidr 10.10.1.77\nset address nat-pub cidr 192.0.2.88\nset nat bt-fwd type port-forward interface outside protocol tcp public-port 8443 server nat-srv server-port 443\nset nat bt-static type static interface outside public-address nat-pub server nat-srv\ncommit -m "boot test: nat"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 pre=$(root_run nft list chain inet ngfw prerouting_nat 2>&1)
 oa=$(root_run "ip -4 -o addr show dev outside")
 [[ $out == *"committed revision"* && $out == *'nat "bt-fwd": no allow rule'* && $pre == *"dnat ip to 10.10.1.77:443"* && $pre == *"dnat ip to 10.10.1.77 "* ]] &&
@@ -481,7 +493,7 @@ ifset=$(root_run nft list set inet ngfw ifaddr_outside 2>&1)
 [[ $(root_run nft list chain inet ngfw postrouting) == *'oifname "inside" ip saddr 10.10.1.0/24 ip daddr 10.10.1.77 counter '*' masquerade comment "nat:hairpin 10.10.1.77"'* ]] &&
 	pass "hairpin NAT: clients on the server's own network are masqueraded" || fail "hairpin masquerade: $(root_run nft list chain inet ngfw postrouting)"
 script=$'configure\ndelete nat bt-fwd\ndelete nat bt-static\ndelete address nat-srv\ndelete address nat-pub\ncommit -m "boot test: nat cleanup"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 oa=$(root_run "ip -4 -o addr show dev outside")
 [[ $out == *"committed revision"* && $oa != *192.0.2.88* ]] && pass "NAT entries deleted: the public address is off outside" || fail "nat cleanup: [$oa] ${out: -200}"
 
@@ -533,7 +545,7 @@ end
 $(cat "$CA/leaf.key")
 exit
 "
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $out == *"management certificate imported"* && $out == *"Boot Test Issuing CA"* ]] && pass "management certificate imported in the CLI (pasted with its chain)" || fail "cert import: ${out: -400}"
 [[ $(served_fp "$UI_PORT") == "$leaf_fp" && $(served_fp "$API_PORT") == "$leaf_fp" ]] &&
 	pass "web UI and tag API present the imported certificate at once, no restart" || fail "served: ui=$(served_fp "$UI_PORT") api=$(served_fp "$API_PORT") want $leaf_fp"
@@ -548,7 +560,7 @@ end
 $(cat "$CA/iss.key")
 exit
 "
-bad=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+bad=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $bad == *"CA certificate"* && $(served_fp "$UI_PORT") == "$leaf_fp" ]] && pass "a CA certificate is refused as the server certificate; nothing changes" || fail "bad import: ${bad: -300}"
 rs=$(ui -d '{}' "$UI/ui/api/mgmt-cert/self-signed")
 after_fp=$(served_fp "$UI_PORT")
@@ -633,7 +645,7 @@ for _ in $(seq 15); do d=$(root_run "ip -4 route show default"); [[ $d == *"dev 
 # configured default route, as when DHCP gets no lease); removing both brings
 # DHCP back.
 script=$'configure\nset interface outside address 10.98.0.50/24\nset route internet destination 0.0.0.0/0 gateway 10.98.0.2 interface outside\ncommit -m "boot test: static outside"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 oa=$(root_run "ip -4 -o addr show dev outside" | awk '{print $4}' | tr '\n' ' ')
 first=$(root_run "ip -4 route show default" | head -1)
 [[ $out == *"committed revision"* && $oa == "10.98.0.50/24 " && $first == *"via 10.98.0.2 dev outside proto sjb"* ]] &&
@@ -674,7 +686,7 @@ CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' 
 # An address another device already has is refused (the QEMU network's DNS
 # address, 10.98.0.3, answers ARP).
 script=$'configure\nset interface outside address 10.98.0.3/24\ncommit -m "boot test: conflicting address"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 si=$(cli_run show interfaces)
 [[ $si == *"10.98.0.3/24"*"NOT APPLIED"* && $(root_run "ip -4 -o addr show dev outside") != *10.98.0.3/* ]] &&
 	pass "an address already in use on the network is detected and not applied" || fail "conflict: $si"
@@ -692,14 +704,14 @@ done
 # --- one password for SSH, console and web UI ------------------------------------
 PW2=web-changed-$RANDOM-pass
 out=$(ui -d "{\"current\":\"$PW\",\"new\":\"$PW2\"}" "$UI/ui/api/password")
-st=$(retry255 sshpass -p "$PW2" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" show status)
+st=$(retry255 pwlogin "$PW2" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" show status)
 [[ $out == *'"ok":true'* && $st == *running_revision* ]] &&
 	pass "password changed in the web UI works for SSH" || fail "web UI password change: $out / $st"
-sshpass -p "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" show status >/dev/null 2>&1 &&
+pwlogin "$PW" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" show status >/dev/null 2>&1 &&
 	fail "old password still works over SSH" || pass "old password no longer works over SSH"
 PW3=cli-changed-$RANDOM-pass
 out=$(printf '%s\n%s\n%s\n' "$PW2" "$PW3" "$PW3" |
-	retry255 sshpass -p "$PW2" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" passwd 2>&1)
+	retry255 pwlogin "$PW2" ssh "${SSHOPTS[@]}" -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" passwd 2>&1)
 code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
 	-d "{\"user\":\"$ADMIN\",\"password\":\"$PW3\"}" "$UI/ui/api/login")
 [[ $out == *"Password changed"* && $code == 200 ]] &&
@@ -715,7 +727,7 @@ CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' 
 # --- VRFs and VLAN subinterfaces ---------------------------------------------------
 before_vrf=$(ui "$UI/ui/api/config/candidate")
 script=$'configure\nset vrf blue\nset vrf red\nset zone labs\nset interface inside.20 zone labs vrf blue address 172.16.20.1/24\nset interface inside.30 zone labs vrf red address 172.16.20.1/24\nset route blue-default vrf blue destination 0.0.0.0/0 gateway 172.16.20.254\nset route blue-to-red vrf blue destination 172.31.0.0/16 next-vrf red\ncommit -m "boot test: vrfs"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 v20=$(root_run ip -d -4 addr show inside.20)
 vblue=$(root_run ip -d link show vrf-blue)
 [[ $out == *"committed revision"* && $v20 == *"vlan protocol 802.1Q id 20"* && $v20 == *"master vrf-blue"* && $v20 == *"172.16.20.1/24"* && $vblue == *"vrf table 1001"* ]] &&
@@ -749,7 +761,7 @@ root_run 'set -e
 	ip -n client addr add 172.16.40.2/24 dev vpeer.40; ip -n client link set vpeer.40 up
 	ip -n client route add default via 172.16.40.1'
 script=$'configure\nset vrf probe\nset zone probes\nset interface vlab zone probes\nset interface vlab.40 zone probes vrf probe address 172.16.40.1/24\ncommit -m "boot test: vrf client"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 sleep 3
 root_run "ip netns exec client ping -c 2 -W 2 172.16.40.1" >/dev/null &&
 	pass "a client in a VRF can ping the firewall" || fail "VRF client ping failed"
@@ -837,7 +849,7 @@ CONF
 		sleep 2
 		ip netns exec peer vtysh -N peer -f /etc/frr/peer/frr.conf </dev/null >/dev/null 2>&1'
 	script=$'configure\nset zone peering\nset interface lab0 zone peering address 10.99.99.1/24\nset routing default router-id 10.99.99.1 bgp-asn 65001 bgp-network 10.10.0.0/16 ospf yes\nset bgp-neighbor peer address 10.99.99.2 remote-as 65002\nset ospf-interface lab0 area 0\ncommit -m "boot test: bgp and ospf"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	[[ $out == *"committed revision"* ]] && pass "BGP and OSPF configured in configure mode and committed" || fail "routing commit: $out"
 	for _ in $(seq 60); do
 		b=$(cli_run show bgp); o=$(cli_run show ospf)
@@ -863,7 +875,7 @@ CONF
 	# address down while conflict detection re-ran).
 	root_run "ip netns exec peer vtysh -N peer -c 'conf t' -c 'router bgp 65002' -c 'address-family ipv4 unicast' -c 'neighbor 10.99.99.1 default-originate'" >/dev/null 2>&1
 	script=$'configure\nset interface outside address 10.98.0.50/24\nset route bgpdef destination 0.0.0.0/0 gateway 10.99.99.2 interface lab0\ncommit -m "boot test: static default beside a BGP one"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 30); do
 		bd=$(root_run "vtysh -c 'show ip bgp 0.0.0.0/0'" 2>/dev/null)
 		[[ $bd == *10.99.99.2* && -n $(root_run ip -4 route show default proto sjb) ]] && break
@@ -872,7 +884,7 @@ CONF
 	# Watch outside's address on the VM while the static default is removed.
 	root_run 'nohup sh -c "for i in \$(seq 40); do ip -4 -o addr show dev outside | grep -q 10.98.0.50/24 || echo gone; sleep 0.25; done > /run/outside-watch" >/dev/null 2>&1 &'
 	script=$'configure\ndelete route bgpdef\ncommit -m "boot test: hand the default to BGP"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 10); do
 		dr=$(root_run ip -4 route show default)
 		[[ $dr == *"via 10.99.99.2"*"proto bgp"* ]] && break
@@ -885,7 +897,7 @@ CONF
 	# Back to DHCP on outside and no BGP default, for the checks after this.
 	root_run "ip netns exec peer vtysh -N peer -c 'conf t' -c 'router bgp 65002' -c 'address-family ipv4 unicast' -c 'no neighbor 10.99.99.1 default-originate'" >/dev/null 2>&1
 	script=$'configure\ndelete interface outside address\ncommit -m "boot test: outside back to DHCP"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 20); do
 		[[ $(root_run ip -4 route show default) == *"proto dhcp"* ]] && break
 		sleep 2
@@ -915,7 +927,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' kea-dhcp4-server" 2>/d
 		ip netns exec dhcpc sh -c "for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > \$f; done"
 		cat > /root/dhcpc.py' <deploy/appliance/boot-dhcp-client.py
 	script=$'configure\nset vrf dv\nset zone dhcplab\nset interface lab1 zone dhcplab address 10.77.0.1/24\nset interface lab1.30 zone dhcplab vrf dv address 10.78.0.1/24\nset dhcp-server lab1 range 10.77.0.100-10.77.0.110 dns 9.9.9.9 domain lab.example lease-time 600 option "66=tftp.lab"\nset dhcp-server lab1.30 range 10.78.0.50-10.78.0.60\nset dhcp-reservation fixed interface lab1 mac 52:54:00:aa:bb:cc address 10.77.0.20\ncommit -m "boot test: dhcp"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	[[ $out == *"committed revision"* ]] && pass "DHCP servers and a reservation configured in configure mode and committed" || fail "dhcp commit: $out"
 	dhcpc() { # run the test client on an interface, retrying while Kea starts
 		local r
@@ -949,7 +961,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' kea-dhcp4-server" 2>/d
 	[[ $lg == *dhcp*10.77.0.20* ]] && pass "Kea's lease messages are in show log system" || fail "dhcp log: ${lg:0:300}"
 	# Removing the servers stops Kea; the leases file stays.
 	script=$'configure\ndelete dhcp-reservation fixed\ndelete dhcp-server lab1\ndelete dhcp-server lab1.30\ndelete interface lab1.30\ndelete interface lab1\ndelete zone dhcplab\ndelete vrf dv\ncommit -m "boot test: no dhcp"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 10); do
 		ka=$(root_run systemctl is-active kea-dhcp4-server)
 		[[ $ka != active ]] && break
@@ -983,7 +995,7 @@ root_run 'set -e
 	cat > /root/appid-traffic.py' <deploy/appliance/boot-appid-traffic.py
 root_run 'nohup ip netns exec aps python3 /root/appid-traffic.py server >/dev/null 2>&1 &'
 script=$'configure\nset zone appcli\nset zone appsrv\nset interface ap1 zone appcli address 10.81.0.1/24\nset interface ap2 zone appsrv address 10.82.0.1/24\nset rule app-test from appcli to appsrv action allow log yes\ncommit -m "boot test: app-identification"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $out == *"committed revision"* ]] || fail "app-identification commit: $out"
 sleep 1
 tr=$(root_run 'ip netns exec apc python3 /root/appid-traffic.py client 10.82.0.2')
@@ -1002,7 +1014,7 @@ ua=$(ui "$UI/ui/api/apps"); cat=$(cli_run show app catalog youtube)
 # The deny goes through an application group holding a category: YouTube is
 # in nDPI's Media category, Netflix in Video, so Netflix still flows.
 script=$'configure\nset application-group streaming member [ category:media ]\nset rule no-tube from appcli to appsrv application [ streaming ] action deny log yes\nmove rule no-tube top\ncommit -m "boot test: deny streaming (category:media)"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $out == *"committed revision"* ]] || fail "app policy commit: $out"
 tr=$(root_run 'ip netns exec apc python3 /root/appid-traffic.py client 10.82.0.2'); sleep 2
 nt=$(cli_run show log traffic where rule = no-tube)
@@ -1010,13 +1022,13 @@ nt=$(cli_run show log traffic where rule = no-tube)
 	pass "app policy: a group with category:media denies YouTube once identified (logged); Netflix, SSH, DNS flow" || fail "deny youtube: $tr / $nt"
 # Allow only SSH and DNS: HTTP is cut off when App Identification names it (app shift).
 script=$'configure\ndelete rule no-tube\ndelete application-group streaming\nset rule app-test application [ ssh dns ]\ncommit -m "boot test: ssh and dns only"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 tr=$(root_run 'ip netns exec apc python3 /root/appid-traffic.py client 10.82.0.2')
 # Cut off: no HTTP response (a timeout, or the connection closed empty).
 [[ $tr != *"'http': 'HTTP/"* && $tr == *"'ssh': 'SSH-2.0"* && $tr == *"'dns': 'answered'"* ]] &&
 	pass "app policy: only SSH and DNS allowed, HTTP cut off once identified" || fail "ssh-only: $tr"
 script=$'configure\ndelete rule app-test application\ncommit -m "boot test: any app again"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 # Fail-open: with appidd stopped, traffic still flows.
 root_run systemctl stop appidd
 tr=$(root_run 'ip netns exec apc python3 /root/appid-traffic.py client 10.82.0.2')
@@ -1024,11 +1036,11 @@ tr=$(root_run 'ip netns exec apc python3 /root/appid-traffic.py client 10.82.0.2
 	pass "traffic flows with appidd stopped (queue bypass)" || fail "fail-open: $tr"
 root_run systemctl start appidd
 script=$'configure\nset system app-identification off\ncommit -m "boot test: app-identification off"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 off=$(root_run nft list chain inet ngfw appid 2>&1)
 [[ $off == *"No such file or directory"* || $off == *"does not exist"* ]] && pass "set system app-identification off removes the queue chain" || fail "app-identification off: $off"
 script=$'configure\ndelete system app-identification\ndelete rule app-test\ndelete interface ap1\ndelete interface ap2\ndelete zone appcli\ndelete zone appsrv\ncommit -m "boot test: app-identification cleanup"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 root_run 'ip netns pids aps | xargs -r kill; ip netns del apc; ip netns del aps; ip link del ap1; ip link del ap2' >/dev/null 2>&1
 
 # --- IPS (Suricata shipped in the bundle, ET Open downloaded) -----------------------
@@ -1053,7 +1065,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	# 10.83.0.3 gets a strict profile (minor blocked, informational alerted);
 	# the rest of the zone the built-in default.
 	script=$'configure\nset zone ipscli\nset zone ipssrv\nset interface ip1 zone ipscli address 10.83.0.1/24\nset interface ip2 zone ipssrv address 10.84.0.1/24\nset address strict-host cidr 10.83.0.3\nset ips-profile strict minor block informational alert\nset rule ips-strict from ipscli to ipssrv source strict-host action allow ips-profile strict\nset rule ips-test from ipscli to ipssrv action allow ips-profile default\ncommit -m "boot test: ips"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	[[ $out == *"committed revision"* ]] || fail "ips commit: $out"
 	# ngfwd downloads ET Open in the background and starts sjb-ips; Suricata
 	# then loads the signatures (a minute or more).
@@ -1097,7 +1109,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	# 10.83.0.2 under ips-test only. The new rules file takes Suricata a
 	# while to load; until then the exception can't apply (fail closed).
 	script=$'configure\nset address exc-client cidr 10.83.0.2\nset ips-exception bt-exc sid 9900001 rule ips-test source exc-client\ncommit -m "boot test: ips exception"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	[[ $out == *"committed revision"* ]] || fail "ips exception commit: $out"
 	ex=$(root_run nft list chain inet ngfw ips_enforce)
 	[[ $ex == *'ct original ip saddr 10.83.0.2'*'comment "ips-exception:bt-exc"'* ]] && pass "the exception is in chain ips_enforce" || fail "ips_enforce: $ex"
@@ -1115,7 +1127,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	[[ $lt == *ips-test*alert*9900001*10.83.0.2*bt-exc* ]] && pass "threat log: the excepted match is an alert naming the exception" || fail "exception threat log: $lt"
 	[[ $(cli_run show ips) == *bt-exc*9900001*ips-test*exc-client*alert* ]] && pass "show ips lists the exception and its packets" || fail "show ips exceptions: $(cli_run show ips | tail -3)"
 	script=$'configure\ndelete ips-exception bt-exc\ndelete address exc-client\ncommit -m "boot test: ips exception cleanup"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 90); do [[ $(get 10.83.0.2 SJB-IPS-TEST-CRITICAL) == blocked && $(cli_run show ips) == *"signatures loaded"* ]] && break; sleep 4; done
 
 	# App Identification and the IPS together: 10.83.0.4 may only use HTTP
@@ -1124,7 +1136,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	# connection carry the rule's tag, so the IPS inspects them too, and the
 	# pending allowance is bounded.
 	script=$'configure\nset address app-host cidr 10.83.0.4\nset rule app-ips from ipscli to ipssrv source app-host application [ http ] action allow ips-profile default\nset rule app-host-rest from ipscli to ipssrv source app-host action deny\nmove rule app-ips top\nmove rule app-host-rest after app-ips\ncommit -m "boot test: app + ips"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	[[ $out == *"committed revision"* ]] || fail "app + ips commit: $out"
 	sleep 2
 	raw() { root_run "ip netns exec ipc python3 /root/ips-traffic.py raw 10.84.0.2 10.83.0.4 $1"; }
@@ -1150,7 +1162,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	for _ in $(seq 15); do [[ $(cli_run show app) == *"Traffic: CLASSIFYING"* ]] && break; sleep 2; done
 	[[ $(cli_run show app) == *"Traffic: CLASSIFYING"* ]] && pass "appidd back: show app says CLASSIFYING" || fail "appidd restart: $(cli_run show app | head -3)"
 	script=$'configure\ndelete rule app-ips\ndelete rule app-host-rest\ndelete address app-host\ncommit -m "boot test: app + ips cleanup"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	# (The test VM's emulated network sometimes times out DNS lookups.)
 	for _ in 1 2 3 4 5 6; do
 		up=$(cli_run request ips update 2>&1)
@@ -1218,11 +1230,11 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 		for _ in $(seq 120); do grep -q 'NET-SNMP version' "$WORK/trapd/traps.log" 2>/dev/null && break; sleep 1; done
 		ln -sf "$WORK/trapd/traps.log" "$WORK/traps.log"
 		script=$'request snmp credential add bt-nms v3 auth sha256 priv aes\n'"$A1"$'\n'"$A1"$'\n'"$P1"$'\n'"$P1"$'\nrequest snmp credential add bt-ro v2c\n'"$COMM"$'\n'"$COMM"$'\nexit\n'
-		out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+		out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 		[[ $out == *"credential bt-nms added"* && $out == *"credential bt-ro added"* && $(root_run stat -c %a /etc/ngfw/snmp-credentials) == 600 ]] &&
 			pass "SNMP credentials added in the CLI (secrets asked for, file root-only)" || fail "snmp credentials: ${out: -300}"
 		script=$'configure\nset snmp enabled on\nset snmp location boot-test\nset snmp v3-users bt-nms\nset snmp v2c-communities bt-ro\nset snmp managers 10.0.2.2\nset snmp-trap-receiver bt-trapd address 10.0.2.2 port '"$TRAP_PORT"$' credential bt-nms inform on\ncommit -m "boot test: snmp"\nexit\nexit\n'
-		out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+		out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 		for _ in $(seq 30); do [[ $(root_run systemctl is-active snmpd) == active ]] && break; sleep 1; done
 		[[ $out == *"committed revision"* && $(root_run systemctl is-active snmpd) == active && $(root_run 'ip vrf identify $(systemctl show -p MainPID --value snmpd)') == vrf-mgmt ]] &&
 			pass "SNMP on: snmpd runs, in the management VRF" || fail "snmp on: ${out: -300} / $(root_run 'systemctl status snmpd --no-pager | tail -5' 2>&1)"
@@ -1249,7 +1261,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 			local sc=$'configure\n' l
 			for l in "$@"; do sc+="$l"$'\n'; done
 			sc+=$'commit -m "boot test: snmp access"\nexit\nexit\n'
-			retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$sc" 2>&1
+			retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$sc" 2>&1
 		}
 		MGMTIP=$(root_run "ip -4 -o addr show mgmt | awk '{print \$4}' | cut -d/ -f1")
 		snmp_set "set snmp managers 10.83.0.0/16" "set snmp managers 172.16.40.0/24" >/dev/null
@@ -1302,13 +1314,13 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 		for _ in $(seq 30); do [[ $(root_run systemctl is-active sjb-ips) == active ]] && break; sleep 2; done
 		# An unconfirmed commit rolled back is a failed commit.
 		script=$'configure\nset snmp contact boot-test-rollback\ncommit -m "boot test: unconfirmed" -confirm 1m\nexit\nexit\n'
-		retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+		retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 		for _ in $(seq 150); do grep -q sjbCommitFailed "$WORK/traps.log" && break; sleep 1; done
 		grep -q sjbCommitFailed "$WORK/traps.log" && grep -q 'auto-rollback' "$WORK/traps.log" && pass "sjbCommitFailed trap (with the reason) after an unconfirmed commit rolled back" || fail "no sjbCommitFailed trap"
 		# New secrets: the old passphrase stops working, the new one works.
 		A2='bt-auth-pass-2'
 		script=$'request snmp credential change bt-nms v3 auth sha256 priv aes\n'"$A2"$'\n'"$A2"$'\n'"$P1"$'\n'"$P1"$'\nexit\n'
-		retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+		retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 		sleep 5
 		old=$(snmpget "${V3[@]}" "$AG" .1.3.6.1.2.1.1.5.0 2>&1)
 		new=$(snmpget -v3 -u bt-nms -l authPriv -a SHA-256 -A "$A2" -x AES -X "$P1" -t 3 -r 1 -On "$AG" .1.3.6.1.2.1.1.5.0 2>&1)
@@ -1356,7 +1368,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	[[ $tg == *CN*US* || $tg == *US*CN* ]] && [[ $tg == *"AS64501 Boot Test CN Net"* && $tg == *"AS64502 Boot Test US Net"* ]] &&
 		pass "show log threat where country = CN and country = US: entries with both countries and ASes" || fail "threat log geo: ${tg: -400}"
 	script=$'configure\nset rule geo-cn from ipscli source country:CN action deny log yes\nmove rule geo-cn top\ncommit -m "boot test: deny CN"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	r=$(get 10.83.0.2 plain)
 	[[ $out == *"committed revision"* && $r == blocked && $(root_run nft list set inet ngfw geo_cn) == *10.83.0.0/24* ]] &&
 		pass "deny country:CN: the CN client is blocked (set geo_cn holds 10.83.0.0/24)" || fail "deny CN: $r / ${out: -200}"
@@ -1364,7 +1376,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	[[ $lg == *geo-cn*deny*10.83.0.2*CN*"AS64501 Boot Test CN Net"* ]] &&
 		pass "show log traffic where src_country = CN and asn = 64501: the denied connection, with its country and AS" || fail "traffic log geo: ${lg: -400}"
 	script=$'configure\ndelete rule geo-cn source country:CN\nset rule geo-cn source country:US source-negate yes\ncommit -m "boot test: only the US"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	r=$(get 10.83.0.2 plain)
 	[[ $out == *"committed revision"* && $r == blocked && $(root_run nft list chain inet ngfw forward) == *'ip saddr != @geo_us'* ]] &&
 		pass "source-negate: everything but country:US is denied, so the CN client is blocked" || fail "negate: $r / ${out: -200}"
@@ -1402,7 +1414,7 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	[[ $geo == *"DEGRADED"*"country:US"* && $st == *geo_degraded* && $fwd != *'@geo_us'* && $(get 10.83.0.2 plain) == blocked ]] &&
 		pass "no usable country database: DEGRADED in show geoip and show status; the negated deny rule fails closed (denies every source), the client stays blocked" ||
 		fail "no database: ${geo:0:300} / ${st:0:200}"
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'configure\nset rule geo-cn log yes\ncommit -m "boot test: while degraded"\nexit\nexit\n' 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'configure\nset rule geo-cn log yes\ncommit -m "boot test: while degraded"\nexit\nexit\n' 2>&1)
 	[[ $out == *"can't resolve"* ]] && pass "a commit naming an unresolvable country is refused" || fail "commit while degraded: ${out: -300}"
 	root_run 'mv /usr/share/sjb-os/geoip.boottest /usr/share/sjb-os/geoip'
 	ngfwd_restart
@@ -1412,15 +1424,15 @@ if [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata" 2>/dev/null)
 	v6=$(root_run 'sysctl -n net.ipv6.conf.all.forwarding net.ipv6.conf.default.forwarding' | tr '\n' ' ')
 	[[ $v6 == "0 0 " ]] && pass "IPv6 forwarding is off (all and default): no IPv6 path around IPv4-only rules" || fail "IPv6 forwarding: $v6"
 	script=$'configure\ndelete rule geo-cn\ncommit -m "boot test: geo cleanup"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	[[ $(get 10.83.0.2 plain) == 200 ]] && pass "geo rule removed: the client gets through again" || fail "after geo cleanup"
 	script=$'configure\nset system ips off\ncommit -m "boot test: ips off"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	for _ in $(seq 10); do [[ $(root_run systemctl is-active sjb-ips) != active ]] && break; sleep 1; done
 	[[ $out == *"IPS is off"* && $(root_run nft list ruleset) != *"chain ips"* && $(root_run systemctl is-active sjb-ips) != active ]] &&
 		pass "set system ips off: profiles skipped with a warning, chains removed, engine stopped" || fail "ips off: $out"
 	script=$'configure\ndelete system ips\ndelete rule ips-strict\ndelete rule ips-test\ndelete ips-profile strict\ndelete address strict-host\ndelete interface ip1\ndelete interface ip2\ndelete zone ipscli\ndelete zone ipssrv\ncommit -m "boot test: ips cleanup"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	root_run 'ip netns pids ipsrv | xargs -r kill; ip netns del ipc; ip netns del ipsrv; ip link del ip1; ip link del ip2' >/dev/null 2>&1
 else
 	fail "Suricata not installed (sjb-packages): $(root_run 'journalctl -u sjb-packages -b --no-pager -o cat | grep -iE "error|fail|support|suricata" | tail -6' 2>&1)"
@@ -1459,7 +1471,7 @@ root_run 'set -e
 root_run 'nohup ip netns exec dcs python3 /root/decrypt-traffic.py server /etc/ssl/sjb-boottest >/dev/null 2>&1 &'
 dget() { root_run "ip netns exec dcc python3 /root/decrypt-traffic.py client $1 10.86.0.2 $2 $3"; }
 script=$'configure\nset zone dcli\nset zone dsrv\nset interface dc1 zone dcli address 10.85.0.1/24\nset interface dc2 zone dsrv address 10.86.0.1/24\nset service tls protocol tcp ports 443\nset rule dec-out from dcli to dsrv service tls action allow ips-profile default\nset decryption-exclusion boot-bank domain [ bank.example ]\nset decryption-rule dec from dcli to dsrv service tls action decrypt\ncommit -m "boot test: decryption"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $out == *"committed revision"* && $out == *"no decryption CA yet"* ]] && pass "decryption rule committed; the commit warns that there is no CA yet" || fail "decryption commit: $out"
 out=$(cli_run request decryption ca generate)
 ca=$(root_run 'stat -c "%U %a" /etc/ngfw/decryption/ca.key; stat -c "%U:%G %a" /etc/ngfw/decryption')
@@ -1512,7 +1524,7 @@ fi
 # flow's ports (stream.drop-invalid), tlsd's leg round the loop timed out
 # and an allowed connection was reset as "blocked". None may fail now.
 script=$'configure\nset system decryption observe\ncommit -m "boot test: observe burst"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 for _ in $(seq 20); do [[ $(cli_run show decryption) == *OBSERVING* && $(cli_run show ips) == *INSPECTING* ]] && break; sleep 3; done
 since=$(root_run 'date +%s')
 bu=$(root_run "ip netns exec dcc python3 /root/decrypt-traffic.py burst shop.example 10.86.0.2 /etc/ssl/sjb-boottest/testca.crt 400 6")
@@ -1520,7 +1532,7 @@ nb=$(root_run "journalctl -u sjb-tlsd --since @$since --no-pager -o cat | grep -
 [[ $bu == ok=400 && ${nb:-0} == 0 ]] && pass "observe with the IPS: a burst of 400 new connections (6 at a time) all answered, none logged blocked" ||
 	fail "observe burst: $bu, $nb logged blocked; $(root_run "journalctl -u sjb-tlsd --since @$since --no-pager -o cat | grep -m2 blocked" | cut -c1-300)"
 script=$'configure\ndelete system decryption\ncommit -m "boot test: decrypt again"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 uj=$(ui "$UI/ui/api/decryption")
 [[ $uj == *'"state":"'* && $uj == *'"fingerprint":"'* && $uj != *PRIVATE* ]] && pass "web UI: decryption status" || fail "ui decryption: ${uj:0:200}"
 # Fail-open: tlsd stopped, connections take the normal path; ngfwd starts it again.
@@ -1530,12 +1542,12 @@ for _ in $(seq 10); do r=$(dget shop.example /etc/ssl/sjb-boottest/testca.crt /d
 for _ in $(seq 20); do [[ $(root_run systemctl is-active sjb-tlsd) == active ]] && break; sleep 2; done
 [[ $(root_run systemctl is-active sjb-tlsd) == active ]] && pass "ngfwd starts sjb-tlsd again" || fail "tlsd restart"
 script=$'configure\nset system decryption off\ncommit -m "boot test: decryption off"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 for _ in $(seq 10); do [[ $(root_run systemctl is-active sjb-tlsd) != active ]] && break; sleep 1; done
 [[ $(root_run systemctl is-active sjb-tlsd) != active && $(root_run 'nft list ruleset') != *"chain decrypt "* && $(root_run 'ip netns list') != *sjbd-c* ]] &&
 	pass "set system decryption off: tlsd stopped, the hand-over chain and the loop removed" || fail "decryption off"
 script=$'configure\ndelete system decryption\ndelete decryption-rule dec\ndelete decryption-exclusion boot-bank\ndelete rule dec-out\ndelete service tls\ndelete interface dc1\ndelete interface dc2\ndelete zone dcli\ndelete zone dsrv\ncommit -m "boot test: decryption cleanup"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 root_run 'ip netns pids dcs | xargs -r kill; ip netns del dcc; ip netns del dcs; ip link del dc1; ip link del dc2; rm -rf /run/systemd/system/sjb-tlsd.service.d; systemctl daemon-reload' >/dev/null 2>&1
 
 # --- log forwarding to a SIEM -----------------------------------------------------
@@ -1555,7 +1567,7 @@ SINK_PID=$!
 sleep 1
 ca1=$(tr '\n' ' ' <"$WORK/lca.crt")
 script=$'configure\nset log-server bt-siem address 10.0.2.2 port 16514 server-name siem.lab ca "'"$ca1"$'"\nset log-server bt-cef address 10.0.2.2 port 15515 transport tcp format cef type traffic\nset log-server bt-udp address 10.0.2.2 port 15514 transport udp type system\ncommit -m "boot test: log forwarding"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $out == *"committed revision"* ]] && pass "log servers committed in configure mode (TLS with a pasted CA, TCP CEF, UDP)" || fail "log servers: ${out: -400}"
 root_run "echo 'ngfw boot-test-fwd allow IN=inside OUT=outside SRC=10.10.1.98 DST=192.0.2.9 LEN=60 PROTO=TCP SPT=40405 DPT=443 SYN' > /dev/kmsg"
 for _ in $(seq 30); do grep -q boot-test-fwd "$SINK/tls.log" 2>/dev/null && grep -q boot-test-fwd "$SINK/tcp.log" 2>/dev/null && break; sleep 1; done
@@ -1575,7 +1587,7 @@ lf=$(cli_run show log-forwarding)
 lj=$(ui "$UI/ui/api/logforwarding")
 [[ $lj == *'"name":"bt-siem"'* && $lj == *'"state":"connected"'* ]] && pass "web UI log forwarding status" || fail "ui logforwarding: ${lj:0:300}"
 script=$'request log-forwarding test bt-siem\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 for _ in $(seq 10); do grep -q 'border check passed' "$SINK/tls.log" 2>/dev/null && break; sleep 1; done
 grep -q 'border check passed' "$SINK/tls.log" && pass "request log-forwarding test reaches the server" || fail "no test message"
 # ngfwd restarts resume from the journal cursor; nothing is lost in between.
@@ -1593,10 +1605,10 @@ CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' 
 # --- backup and restore -----------------------------------------------------------
 BKPASS='boot test backup passphrase'
 script=$'request backup export accounts\n'"$BKPASS"$'\n'"$BKPASS"$'\nexit\n'
-bk=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>/dev/null | sed 's/^.*> //' | sed -n '/^SJB-OS backup/,/END SJB-OS/p')
+bk=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>/dev/null | sed 's/^.*> //' | sed -n '/^SJB-OS backup/,/END SJB-OS/p')
 [[ $bk == *"config and accounts, encrypted"* && $bk == *"-----END SJB-OS BACKUP-----"* ]] && pass "request backup export accounts: an encrypted, armoured backup" || fail "backup export: ${bk:0:300}"
 script=$'configure\ndelete log-server bt-udp\ncommit -m "boot test: before restore"\nexit\nrequest backup restore config accounts\n'"$bk"$'\n'"$BKPASS"$'\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 [[ $out == *"now the candidate"* && $out =~ $'\n'"+"[[:space:]]+"- name: bt-udp" && $out == *"Users: "*"not changed admin"* && $out == *"commit -m"* ]] &&
 	pass "request backup restore: config into the candidate (bt-udp back in the diff), accounts restored, admin unchanged" || fail "restore: ${out: -800}"
 [[ $(cli_run show running) != *bt-udp* ]] && pass "restore didn't touch the running config before a commit" || fail "running changed by restore"
@@ -1606,20 +1618,20 @@ confirm=$(ui -d '{}' -w '%{http_code}' -o /dev/null "$UI/ui/api/confirm")
 wb=$(ui -d '{"accounts":false,"passphrase":""}' "$UI/ui/api/backup/export")
 [[ $wb == *'"file_name":"sjb-os-'* && $wb == *'BEGIN SJB-OS BACKUP'* ]] && pass "web UI backup export" || fail "ui backup: ${wb:0:200}"
 script=$'configure\ndelete log-server bt-siem\ndelete log-server bt-cef\ndelete log-server bt-udp\ncommit -m "boot test: log forwarding cleanup"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 [[ $(cli_run show log-forwarding) == *"no log servers"* ]] && pass "log servers removed" || fail "log servers still there"
 kill $SINK_PID 2>/dev/null
 
 # --- hostname: a commit renames the appliance ------------------------------------
 oldhn=$(root_run hostname)
 script=$'configure\nset system hostname bt-renamed\ncommit -m "boot test: rename"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 hn=$(root_run 'hostname; cat /etc/hostname; grep "^127.0.1.1" /etc/hosts')
-pr=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'exit\n' 2>&1)
+pr=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'exit\n' 2>&1)
 [[ $hn == $'bt-renamed\nbt-renamed\n127.0.1.1 bt-renamed' && $pr == *"@bt-renamed>"* ]] &&
 	pass "set system hostname renames the appliance: hostname, /etc/hostname, /etc/hosts and the CLI prompt" || fail "rename: $hn / prompt: ${pr:0:200}"
 script=$'configure\nset system hostname '"$oldhn"$'\ncommit -m "boot test: rename back"\nexit\nexit\n'
-retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 [[ $(root_run hostname) == "$oldhn" ]] && pass "renamed back to $oldhn" || fail "rename back: $(root_run hostname)"
 
 # --- dashboard statistics (a sample a minute) ------------------------------------
@@ -1662,7 +1674,7 @@ root_run 'set -e
 	printf "configure system hostname lldp-peer\nconfigure lldp portidsubtype ifname\n" >/tmp/bt-peer.conf
 	nohup ip netns exec lldpn unshare -m sh -c "mount -t tmpfs tmpfs /run && mkdir -p /run/lldpd && exec lldpd -d -k -u /tmp/bt-peer.socket -p /tmp/bt-peer.pid -O /tmp/bt-peer.conf -S \"bt peer switch\" -I llp" </dev/null >/tmp/bt-peer.log 2>&1 &' >/dev/null 2>&1
 script=$'configure\nset bond lag1 members [ nic3 nic4 ] primary nic3\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset zone lldpz\nset interface ll0 zone lldpz\nset lldp enabled on interfaces [ ll0 lag1 ]\ncommit -m "boot test: bond and lldp"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 for _ in $(seq 20); do [[ $(root_run 'cat /sys/class/net/lag1/bonding/active_slave 2>/dev/null') == nic3 ]] && break; sleep 1; done
 bt=$(bond_tcp)
 bi=$(root_run 'cat /sys/class/net/lag1/bonding/mode /sys/class/net/lag1/bonding/slaves /sys/class/net/lag1/bonding/active_slave; ip -4 -br addr show lag1; ip route get 10.97.0.2')
@@ -1755,7 +1767,7 @@ if [[ -n ${SNMP_A2:-} ]] && command -v snmpget >/dev/null; then
 	login=$(curl -sk -c "$JAR" -H 'Content-Type: application/json' -d "{\"user\":\"$ADMIN\",\"password\":\"$PW\"}" "$UI/ui/api/login")
 	CSRF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("csrf",""))' <<<"$login" 2>/dev/null)
 	script=$'configure\nset snmp enabled off\ncommit -m "boot test: snmp off"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	# Wait for inactive, not just "not active": a stop can take up to the
 	# unit's 10 s, and snmpd still answers while it is deactivating.
 	stopped=
@@ -1769,7 +1781,7 @@ fi
 # and kept down.
 root_run 'ip netns pids lldpn 2>/dev/null | xargs -r kill; ip netns del lldpn; ip link del ll0; rm -f /tmp/bt-peer.*' >/dev/null 2>&1
 script=$'configure\ndelete lldp interfaces\nset lldp enabled off\ndelete interface ll0\ndelete interface lag1\ndelete bond lag1\ndelete zone lldpz\ndelete zone bondz\ncommit -m "boot test: bond and lldp off"\nexit\nexit\n'
-out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 for _ in $(seq 20); do [[ $(root_run 'ip link show lag1 2>&1') == *"does not exist"* && $(root_run systemctl is-active lldpd) != active ]] && break; sleep 1; done
 post=$(root_run 'systemctl is-active lldpd; ls /etc/lldpd.d/sjb-os.conf 2>&1; ip link show lag1 2>&1; for m in nic3 nic4; do ip -o link show $m; done')
 [[ $out == *"committed revision"* && $post != active* && $post == *"sjb-os.conf"*"No such file"* && $post == *"does not exist"* && $post != *master* &&
@@ -1889,7 +1901,7 @@ EOF
 	tm=$(cli_run show system time)
 	[[ $tm == *"synchronized: yes"* ]] && pass "show system time: the clock is synchronized by NTP ($(grep -o 'with .*' <<<"$tm" | head -1))" || fail "clock not synchronized: $tm"
 	script=$'configure\nset system update-server https://127.0.0.1:18443\ncommit -m "boot test: update server"\nexit\nexit\n'
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
 	su=$(cli_run show system updates)
 	[[ $out == *"committed revision"* && $su == *"update server: https://127.0.0.1:18443"* && $su == *"daily check:   on"* && $su == *"installed:     SJB-OS $ORIG"* ]] &&
 		pass "set system update-server; show system updates: the server, daily check on, SJB-OS $ORIG installed" || fail "update server: ${out: -200} / $su"
@@ -1943,10 +1955,10 @@ EOF
 		printf "#!/bin/sh\necho boot test: failing on purpose >&2\nexit 1\n" >$d/DEBIAN/postinst; chmod 755 $d/DEBIAN/postinst
 		dpkg-deb --build $d /usr/share/sjb-os/packages/sjb-boottest-fail_1.0_all.deb >/dev/null'
 	script=$'configure\nset system update-check off\ncommit -m "boot test: update check off"\nexit\nexit\n'
-	retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
+	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	su=$(cli_run show system updates)
 	[[ $su == *"daily check:   off"* ]] && pass "set system update-check off: the daily check stops (Check now still works)" || fail "update-check off: $su"
-	out=$(retry255 sshpass -p "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system upgrade install
+	out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'request system upgrade install
 yes
 exit
 ' 2>&1); inrc=$?
