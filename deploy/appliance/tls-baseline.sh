@@ -9,6 +9,7 @@
 #   tls-baseline.sh root@HOST --yes-modify-config
 #                                                a running appliance (vSphere):
 #                                                BASELINE_KEY = root's SSH key
+#                                                (SSH_PORT if not 22)
 #
 # Environment:
 #   MODES="direct observe decrypt"  which modes, in order
@@ -88,7 +89,10 @@ if [[ $TARGET == *.raw ]]; then
 else
 	[[ ${2:-} == --yes-modify-config ]] || { echo "a real appliance: this run changes its config and loads it (see the header); add --yes-modify-config"; exit 2; }
 	[[ -n ${BASELINE_KEY:-} ]] || { echo "set BASELINE_KEY to root's SSH private key"; exit 2; }
-	SSHOPTS=(-q -o ConnectTimeout=30 -i "$BASELINE_KEY" -o IdentitiesOnly=yes -o BatchMode=yes)
+	SSHOPTS=(-q -p "${SSH_PORT:-22}" -o ConnectTimeout=30 -i "$BASELINE_KEY" -o IdentitiesOnly=yes -o BatchMode=yes)
+	# A test VM with a throwaway host key: BASELINE_KNOWN_HOSTS=FILE keeps it out of
+	# the user's known_hosts (new keys accepted into FILE).
+	[[ -n ${BASELINE_KNOWN_HOSTS:-} ]] && SSHOPTS+=(-o UserKnownHostsFile="$BASELINE_KNOWN_HOSTS" -o StrictHostKeyChecking=accept-new)
 	HOST=$TARGET
 	trap 'rm -rf "$WORK"' EXIT
 	ENV="appliance $TARGET"
