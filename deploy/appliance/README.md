@@ -364,7 +364,9 @@ nothing. Then, in this order:
    again at the next commit too: the server's packets stay blocked, and if
    the rules now allow it, it carries on from the client's next packet, the
    same ports and all (an IPsec or WireGuard tunnel that never pauses, say).
-   A connection the IPS blocked stays blocked until it ends. (Before
+   A connection the IPS blocked stays blocked until it ends, even after a
+   commit that leaves no rule using the IPS or turns the IPS off (from
+   0.9.20-r05; before, such a commit let it resume). (Before
    0.9.20-r02 the server's packets kept passing after the deny when no
    application rule was configured; in 0.9.20-r02 a denied connection
    stayed denied even after an allow.) Management (mgmt) is never
