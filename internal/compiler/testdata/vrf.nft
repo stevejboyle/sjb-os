@@ -9,6 +9,7 @@ table inet ngfw {
 
 	chain forward {
 		type filter hook forward priority filter; policy drop;
+		ct label 2 drop comment "ips: blocked connection"
 		ct mark and 0x4000 == 0x4000 ct label 1 drop comment "denied connection"
 		ct mark and 0x4000 == 0x4000 ct direction reply drop comment "denied connection, recheck pending"
 		ct state established,related ct label 1 accept

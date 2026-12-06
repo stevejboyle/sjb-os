@@ -399,16 +399,17 @@ const IPSBlockedLabel = 2
 var deniedSet = fmt.Sprintf("ct mark set ct mark or 0x%x ct label set %d", DeniedBit, CheckedLabel)
 
 // deniedLines open the forward chain. A connection the IPS blocked is
-// dropped for good. One the rules denied (DeniedBit) is dropped both ways
+// dropped for good, whatever the IPS config is now. One the rules denied (DeniedBit) is dropped both ways
 // while it carries the checked label, so under the policy that denied it.
 // A recheck clears the label: the server's packets stay dropped, and the
 // client's next packet goes through the rules again, which deny it once
 // more or, if they now allow it, clear the bit (keepLow, allowClear) and
 // it carries on.
 func (c *compiler) deniedLines(b *strings.Builder) {
-	if c.cfg.IPSActive() {
-		fmt.Fprintf(b, "\t\tct label %d drop comment \"ips: blocked connection\"\n", IPSBlockedLabel)
-	}
+	// Always, not only while the IPS is in use: a connection the IPS blocked
+	// keeps its label after the last rule stops using the IPS (or the IPS is
+	// turned off), and without this line a recheck would let it resume.
+	fmt.Fprintf(b, "\t\tct label %d drop comment \"ips: blocked connection\"\n", IPSBlockedLabel)
 	fmt.Fprintf(b, "\t\tct mark and 0x%x == 0x%x ct label %d drop comment \"denied connection\"\n", DeniedBit, DeniedBit, CheckedLabel)
 	fmt.Fprintf(b, "\t\tct mark and 0x%x == 0x%x ct direction reply drop comment \"denied connection, recheck pending\"\n", DeniedBit, DeniedBit)
 }

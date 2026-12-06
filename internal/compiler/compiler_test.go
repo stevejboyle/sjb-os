@@ -667,8 +667,10 @@ func TestRecheckDeny(t *testing.T) {
 			at(`ct mark set ct mark and 0x0000b7ff or`)
 			at(`counter ct mark set ct mark or 0x4000 ct label set 1 drop comment "rule:no-p2p"`)
 		}
-		if strings.Contains(fwd, "ct label 2") {
-			t.Errorf("app_id %s: no IPS, no IPS label line", appID)
+		// Even with no IPS in use, a connection it blocked earlier stays
+		// blocked (0.9.20-r05).
+		if i, j := strings.Index(fwd, `ct label 2 drop comment "ips: blocked connection"`), strings.Index(fwd, "ct label 1 accept"); i < 0 || j < 0 || i > j {
+			t.Errorf("app_id %s: the IPS-blocked drop must open the forward chain even without the IPS:\n%s", appID, fwd)
 		}
 	}
 }
@@ -687,5 +689,31 @@ func TestIPSBlockSticky(t *testing.T) {
 	}
 	if !strings.Contains(rs, "ct mark set ct mark or 0x4000 ct label set 2 counter drop comment \"ips:strict critical\"") {
 		t.Fatalf("ips_enforce must label what it blocks:\n%s", rs)
+	}
+}
+
+// A connection the IPS blocked stays dropped when the last rule stops using
+// the IPS, or the IPS is turned off: the label outlives the config.
+func TestIPSBlockOutlivesIPS(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mod  func(*config.Config)
+	}{
+		{"no ips rule", func(c *config.Config) { c.Rules[0].IPSProfile = "" }},
+		{"ips off", func(c *config.Config) { c.System.IPS = "off" }},
+	} {
+		c := base()
+		c.System.AppID = "off"
+		c.IPSProfiles = []config.IPSProfile{{Name: "strict", Critical: "block"}}
+		c.Rules = []config.Rule{{Name: "web", From: []string{"a"}, To: []string{"b"}, Service: []string{"web"}, Action: "allow", IPSProfile: "strict"}}
+		tc.mod(c)
+		if c.IPSActive() {
+			t.Fatalf("%s: IPS still active", tc.name)
+		}
+		rs := compile(t, c).Ruleset
+		fwd := rs[strings.Index(rs, "chain forward {"):]
+		if i, j := strings.Index(fwd, `ct label 2 drop comment "ips: blocked connection"`), strings.Index(fwd, "ct label 1 accept"); i < 0 || j < 0 || i > j {
+			t.Errorf("%s: the IPS-blocked drop must stay ahead of the checked fast path:\n%s", tc.name, fwd)
+		}
 	}
 }
