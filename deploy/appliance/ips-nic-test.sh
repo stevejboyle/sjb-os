@@ -12,9 +12,13 @@
 #
 # Needs qemu-system-x86_64, ssh and python3 (nix shell nixpkgs#qemu).
 #
-#   deploy/appliance/ips-nic-test.sh build/appliance/sjb-os-<v>.raw
+#   deploy/appliance/ips-nic-test.sh build/appliance/sjb-os-<v>.raw [NEW.upgrade]
+#
+# With NEW.upgrade, the image is upgraded to it first (a revision on the
+# last released image) and the checks test the new version.
 set -uo pipefail
-IMG=${1:?usage: ips-nic-test.sh DISK.raw}
+IMG=${1:?usage: ips-nic-test.sh DISK.raw [NEW.upgrade]}
+NEWBUNDLE=${2:-}
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 SSH_PORT=${SSH_PORT:-2622}
 WORK=$(mktemp -d)
@@ -42,7 +46,17 @@ s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5); s.recv
 s.sendall((sys.argv[2]+"\n").encode()); time.sleep(1.5); print(s.recv(65536).decode(errors="replace"))' "$WORK/monitor" "$1"; }
 for _ in $(seq 40); do r true && break; sleep 3; done
 for _ in $(seq 120); do [[ $(r 'systemctl is-active ngfwd') == active ]] && break; sleep 3; done
-echo "SJB-OS $(r cat /etc/ngfw-version)"
+BASEV=$(r cat /etc/ngfw-version)
+echo "SJB-OS $BASEV"
+if [[ -n $NEWBUNDLE ]]; then
+	r 'cat > /tmp/new.upgrade' <"$NEWBUNDLE"
+	out=$(r fwctl upgrade apply /tmp/new.upgrade 2>&1)
+	for _ in $(seq 120); do [[ $(r 'systemctl is-active ngfwd') == active ]] && break; sleep 3; done
+	NEWV=$(r cat /etc/ngfw-version)
+	[[ $NEWV != "$BASEV" && $out == *"is running"* ]] &&
+		ok "upgraded $BASEV in place to $NEWV; the checks below test $NEWV" || { bad "upgrade: ${out: -400}"; exit 1; }
+	r 'rm -f /tmp/new.upgrade'
+fi
 
 # --- 1. IPS blocks kept for good ---------------------------------------------
 # Client 10.83.0.2 and server 10.84.0.2 on either side, the boot test's
