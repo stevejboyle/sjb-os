@@ -315,8 +315,10 @@ been independently security-tested.
 
 **Toward 1.0.** The plan, in order:
 
-1. **Soaks:** 24 hours of 0.9.20-r04 in QEMU (running now), and a soak on a
-   vSphere test VM.
+1. **Soaks:** 24 hours of 0.9.20-r04 in QEMU, done 2026-12-06: 143 of 144
+   chunks passed, 1.86 million requests with none failed, memory and open
+   files flat (the one failing chunk: an IPS test probe that timed out under
+   full CPU). Still to do: a soak on a vSphere test VM.
 2. **0.9.20-r05, the remaining tests:**
    - the IPS's blocks with Suricata running;
    - bonds and standalone extra NICs on real ESXi;
