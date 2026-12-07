@@ -566,13 +566,15 @@ every subprocess has a time limit.
   standard MIBs), shipped in bundles like FRR. `internal/snmp` compiles
   `snmp`, `snmp_trap_receivers` and the credentials file into
   `/etc/snmp/snmpd.conf`. `syncSNMPLocked` applies it after commits and
-  every 10 s (restart when it changed, stop and remove when SNMP is off).
+  every 10 s (restart when it changed, stop and remove when SNMP is off;
+  the 10 s pass leaves it alone while a rollback holds the upgrade lock).
   A unit drop-in runs snmpd in `vrf-mgmt` with the DISMAN trigger modules
   on, and strips stored `usmUser` lines at each start.
 - **LLDP (0.9.20-r01):** Debian's lldpd. `internal/lldp` compiles `lldp`
   (ports from `Config.LLDPPorts`: bonds expanded to their members, never
   VLANs) into `/etc/lldpd.d/sjb-os.conf`; `syncLLDPLocked` applies it like
-  snmpd's (restart on change, stop and remove when off). A unit drop-in
+  snmpd's (restart on change, stop and remove when off, nothing during a
+  rollback). A unit drop-in
   makes the file a start condition and runs `lldpd -x -k -i -O <file>`, so
   the package never starts it on its own. While LLDP is on, snmpd.conf
   adds `master agentx` and lldpd serves LLDP-MIB as a subagent. Neighbours

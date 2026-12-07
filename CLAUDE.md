@@ -63,8 +63,10 @@ outside) and manages it over SSH and the tag API on mgmt.
   likewise `SNMP_VERSION`, 0.9.13-r01, below which undo stops snmpd and
   removes its config, `SWAP_VERSION`, 0.9.17-r03, the swap file, and
   `LLDP_BOND_VERSION`, 0.9.20-r01, below which undo stops lldpd, removes
-  its file and deletes bonds; ngfwd's 10 s resync leaves bonds and LLDP
-  alone while a rollback holds the upgrade lock).
+  its file and deletes bonds; ngfwd's 10 s resync leaves bonds, LLDP and
+  snmpd alone while a rollback holds the upgrade lock, and undo removes
+  each config before stopping its daemon, so the units' start conditions
+  refuse a restart that lands in between).
 - Root: only what the operator sets at deploy time: `root_ssh_key` (SSH,
   key only, written by first boot to `/etc/ngfw/root_authorized_keys`,
   which upgrades never touch) and `root_password` (VMware console only).
@@ -609,6 +611,13 @@ BUNDLE_ONLY=1 VERSION=x.y.z deploy/appliance/build.sh       # just the .upgrade 
 deploy/appliance/boot-test.sh build/appliance/sjb-os-LAST.raw build/appliance/sjb-os-x.y.z.upgrade
 deploy/appliance/boot-test.sh build/appliance/sjb-os-x.y.z.raw   # boot-test it (in nix develop)
 ```
+
+The dev shell has no QEMU, and macOS's own snmpget lacks SHA-256, so run
+the boot test as `nix develop -c nix shell nixpkgs#qemu nixpkgs#net-snmp -c
+deploy/appliance/boot-test.sh ...`, with the Mac's lid open (a sleeping
+Mac freezes the VM and fails checks). Its password logins go through
+ssh's askpass hook (`pwlogin`), not sshpass, which sent wrong passwords
+under load (2026-12-06).
 
 ### Web UI development
 

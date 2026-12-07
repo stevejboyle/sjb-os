@@ -2612,8 +2612,12 @@ the web UI and the CLI, a pending
 commit surviving an ngfwd restart and then rolling back, the web UI (login,
 adding a rule, commit-confirm), upgrades (a good bundle from the UI, a
 tampered one, a broken one that must roll itself back, `fwctl upgrade
-rollback`) and apt. Needs qemu, curl, python3, Go and the signing
-key; run it inside `nix develop`. The test gives the VM a throwaway root key
+rollback`) and apt. Needs qemu, curl, python3, Go, net-snmp's client
+tools (with SHA-256; macOS's own snmpget lacks it) and the signing key; on a
+Mac, run it as `nix develop -c nix shell nixpkgs#qemu nixpkgs#net-snmp -c
+deploy/appliance/boot-test.sh ...`, and keep the Mac awake (lid open): a
+sleeping host freezes the VM and fails checks. Password logins go through
+ssh's own askpass hook, so no sshpass is needed. The test gives the VM a throwaway root key
 and console password for each run, through QEMU's firmware config, as an
 operator would at deploy time (base images from before 0.9.9 use their
 built-in key instead, from the SSH agent).
