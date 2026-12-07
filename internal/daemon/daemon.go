@@ -542,7 +542,7 @@ func (d *Daemon) syncRoutesLocked() []string {
 // periodically.
 func (d *Daemon) ReconcileRoutes() {
 	// During a rollback, sjb-migrate undo removes bonds and stops lldpd
-	// for a target that doesn't know them, while this ngfwd still runs:
+	// and snmpd for a target that doesn't know them, while this ngfwd still runs:
 	// don't put them back (the older ngfwd takes over in a moment).
 	rollingBack := false
 	if o, busy := d.upgradeBusy(); busy && o != nil && (o.Op == "rollback" || o.Op == "an upgrade or rollback") {
@@ -561,8 +561,10 @@ func (d *Daemon) ReconcileRoutes() {
 	d.syncDHCPLocked(false)
 	d.syncIPSLocked()
 	d.syncDecryptLocked(false)
-	d.syncSNMPLocked(false)
 	if !rollingBack {
+		// sjb-migrate undo stops snmpd for a target before SNMP: a restart
+		// here would leave it running with no config into that version.
+		d.syncSNMPLocked(false)
 		d.syncLLDPLocked(false) // problems show in show lldp, not every 10 s in the log
 	}
 	if after := installedCount(d.routeStates); after != before {

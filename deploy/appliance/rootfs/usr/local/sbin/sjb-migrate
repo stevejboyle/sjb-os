@@ -325,8 +325,10 @@ undo() {
 	# config ngfwd wrote (it holds credentials), so it can't start at boot
 	# outside the management VRF once our unit drop-in is gone.
 	if version_lt "$target" "$SNMP_VERSION" && { [[ -e /etc/snmp/snmpd.conf ]] || systemctl -q is-active snmpd 2>/dev/null; }; then
-		systemctl stop snmpd 2>/dev/null || true
+		# The file first: the unit's ConditionPathExists then refuses any
+		# start (ngfwd's 10 s check) after the stop.
 		rm -f /etc/snmp/snmpd.conf /run/sjb-os/metrics.json
+		systemctl stop snmpd 2>/dev/null || true
 		sed -i '/^usmUser /d' /var/lib/snmp/snmpd.conf 2>/dev/null || true
 		log "SNMP agent stopped and its config removed for $target"
 	fi
@@ -337,8 +339,8 @@ undo() {
 	# networkd file brings them up.
 	if version_lt "$target" "$LLDP_BOND_VERSION"; then
 		if [[ -e /etc/lldpd.d/sjb-os.conf ]] || systemctl -q is-active lldpd 2>/dev/null; then
+			rm -f /etc/lldpd.d/sjb-os.conf # first, as for snmpd
 			systemctl stop lldpd 2>/dev/null || true
-			rm -f /etc/lldpd.d/sjb-os.conf
 			log "LLDP stopped and its config removed for $target"
 		fi
 		local bond m

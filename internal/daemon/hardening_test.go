@@ -24,6 +24,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/metrics"
 	"github.com/stevejboyle/sjb-os/internal/nft"
 	"github.com/stevejboyle/sjb-os/internal/snmp"
+	"github.com/stevejboyle/sjb-os/internal/upgrade"
 )
 
 var nmsV3 = snmp.Credential{Name: "nms", Kind: "v3", Auth: "SHA-256", AuthPass: "auth-pass-1", Priv: "AES", PrivPass: "priv-pass-1"}
@@ -704,4 +705,49 @@ func keyName(k, read, write, mon string) string {
 		return "no key"
 	}
 	return "unknown key"
+}
+
+// During a rollback, sjb-migrate undo stops snmpd for a target before SNMP
+// while this ngfwd still runs: the 10 s check must not start it again.
+func TestSNMPLeftAloneDuringRollback(t *testing.T) {
+	fx := setupUpdates(t, "")
+	d := fx.d
+	withAccounts(t, d)
+	fake := &fakeSNMPD{}
+	d.SetSNMP(fake, filepath.Join(t.TempDir(), "snmp-credentials"), "")
+	clock := time.Now()
+	d.Now = func() time.Time { return clock }
+	if _, err := d.AddSNMPCredential(accounts.Root, nmsV3, false); err != nil {
+		t.Fatal(err)
+	}
+	d.SetCandidate(append(lab(t), []byte(snmpYAML)...))
+	if _, err := d.Commit("steve", "snmp", 0); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(10 * time.Second)
+	d.ReconcileRoutes()
+	if st := d.SNMP(); st.State != "running" {
+		t.Fatalf("not running: %+v", st)
+	}
+	in := &upgrade.Installer{Root: fx.root}
+	op := upgrade.Operation{Op: "rollback", By: "ann"}
+	if err := in.Reserve(op); err != nil {
+		t.Fatal(err)
+	}
+	fake.set(func(f *fakeSNMPD) { f.running = false }) // undo stopped it
+	for i := 0; i < 6; i++ {
+		clock = clock.Add(10 * time.Second)
+		d.ReconcileRoutes()
+	}
+	if fake.restarts != 0 {
+		t.Fatalf("snmpd restarted %d times during a rollback", fake.restarts)
+	}
+	// Once the operation is over (here: the rollback failed and this
+	// version stays), the check starts it again.
+	in.Release(op)
+	clock = clock.Add(10 * time.Second)
+	d.ReconcileRoutes()
+	if fake.restarts != 1 {
+		t.Fatalf("restarts after the rollback ended: %d", fake.restarts)
+	}
 }
