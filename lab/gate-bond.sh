@@ -238,6 +238,12 @@ check "standalone: the server pings the firewall through nic5" waitfor 5 bash -c
 check "standalone: ngfwd reports nic5 OK" bash -c "curl -s --unix-socket $SOCK http://ngfwd/v1/netdev | python3 -c 'import json,sys; s=[d for d in json.load(sys.stdin) if d[\"name\"]==\"nic5\"]; sys.exit(0 if s and s[0][\"ok\"] and s[0][\"kind\"]==\"nic\" else 1)'"
 commit "$(config rxonly2 yes rx-only)" "nic5 out of the config"
 check "standalone: out of the config, nic5 down again" waitfor 5 bash -c '! ip -n ngfw-fw -o link show nic5 | grep -qE "[<,]UP[,>]"'
+check "standalone: out of the config, nic5's address gone" bash -c '! ip -n ngfw-fw -4 -o addr show dev nic5 scope global | grep -q inet'
+# An address left on a bond member (from use on its own, found on ESXi;
+# 0.9.20-r06) would put a route on the member that takes the bond's traffic.
+fwns ip addr add 10.30.0.99/24 dev nic3
+check "member: an address left on nic3 is cleared by the resync" waitfor 15 bash -c '! ip -n ngfw-fw -4 -o addr show dev nic3 scope global | grep -q inet'
+check "member: the server still reaches the firewall through lag1" waitfor 5 bash -c "$(declare -f reach srv); SRV=$SRV; reach 10.30.0.1"
 srv ip addr del 10.50.0.10/24 dev s5
 
 # 5. LLDP off, then the bond removed.
