@@ -266,10 +266,20 @@ func (e Exec) Sync(w Want) ([]State, error) {
 		}
 	}
 
-	// Extra NICs neither a bond nor the config wants: out of any bond and
-	// down.
+	// Extra NICs neither a bond nor the config wants: out of any bond, no
+	// address and down. Bond members carry no address either: one left from
+	// earlier use on its own keeps a connected route that takes the bond's
+	// traffic (found on ESXi, 2026-12-07).
 	for _, l := range links {
-		if !nicnames.IsExtra(l.Name) || memberOf[l.Name] != "" || wantNIC[l.Name] {
+		if !nicnames.IsExtra(l.Name) || wantNIC[l.Name] {
+			continue
+		}
+		if len(l.addrs()) > 0 {
+			if _, err := e.run("addr", "flush", "dev", l.Name, "scope", "global"); err != nil {
+				return nil, err
+			}
+		}
+		if memberOf[l.Name] != "" {
 			continue
 		}
 		cur := have[l.Name]

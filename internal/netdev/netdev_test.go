@@ -315,3 +315,22 @@ func TestSyncStandaloneNIC(t *testing.T) {
 		t.Fatalf("a NIC already in place changed: %q %v", steady.calls, err)
 	}
 }
+
+// Addresses left on an extra NIC from earlier use on its own go when it
+// becomes a bond member or unused; otherwise its connected route takes the
+// bond's traffic.
+func TestSyncFlushesStaleNICAddresses(t *testing.T) {
+	addr := `"addr_info":[{"family":"inet","local":"192.168.149.11","prefixlen":24,"scope":"global"}]`
+	f := &seqIP{shows: []string{`[
+ {"ifname":"nic3","flags":["UP"],"master":"lag1",` + addr + `},
+ {"ifname":"nic4","flags":["UP"],"master":"lag1"},
+ {"ifname":"nic5","flags":[],` + addr + `},
+ {"ifname":"lag1","flags":["UP"],"linkinfo":{"info_kind":"bond","info_data":{"mode":"active-backup"}},` + addr + `}
+]`}}
+	if _, err := (Exec{Run: f.run}).Sync(Want{Bonds: []Bond{{Name: "lag1", Mode: "active-backup", Members: []string{"nic3", "nic4"}, Addr: "192.168.149.11/24"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "addr flush dev nic3 scope global\naddr flush dev nic5 scope global"; strings.Join(f.calls, "\n") != want {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), want)
+	}
+}
