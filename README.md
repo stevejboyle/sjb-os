@@ -39,8 +39,8 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 ## The evidence
 
-- **Time:** 29 days of calendar time (2026-11-08 to 2026-12-06, 65
-  releases through 0.9.20-r05) and about 44.6 hours of Steve's active
+- **Time:** 30 days of calendar time (2026-11-08 to 2026-12-07, 66
+  releases through 0.9.20-r06) and about 45.1 hours of Steve's active
   time. The first milestone took nine days (to 0.9.9-r08, 38 releases)
   and 27.3 hours, of which 22.9 took it to its first full release
   (0.9.9-r03) and 0.6 went on TLS decryption (0.9.9-r04 to r06). The
@@ -50,10 +50,10 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
   and SNMP) and its hardening, and Debian security updates and the
   kernel through the signed bundles. The hours are estimates of active time derived from the session
   transcripts, not stopwatch measurements: a gap between Steve's messages
-  counts in full up to 30 minutes and as 5 minutes beyond that, and twenty
+  counts in full up to 30 minutes and as 5 minutes beyond that, and twenty-one
   figures (three of 0.5 hours: his ChatGPT reviews and the 2026-11-21
   follow-ups; 1.3 hours for 0.9.13-r01; 0.3 for 0.9.13-r02; 0.8 for
-  0.9.13-r03; 1.0 for 0.9.14-r01; 1.3 for 0.9.15-r01; 1.3 for 0.9.16-r01; 1.5 for 0.9.17-r01; 2.0 for 0.9.17-r02; 0.5 for 0.9.17-r03; 0.5 for 0.9.18-r01; 0.25 for 0.9.18-r02; 0.25 for 0.9.18-r03; 0.25 for 0.9.18-r04; 0.25 for 0.9.19-r01; 0.25 for 0.9.19-r02; 0.5 for 0.9.20-r01; 0.25 for 0.9.20-r05) are his own
+  0.9.13-r03; 1.0 for 0.9.14-r01; 1.3 for 0.9.15-r01; 1.3 for 0.9.16-r01; 1.5 for 0.9.17-r01; 2.0 for 0.9.17-r02; 0.5 for 0.9.17-r03; 0.5 for 0.9.18-r01; 0.25 for 0.9.18-r02; 0.25 for 0.9.18-r03; 0.25 for 0.9.18-r04; 0.25 for 0.9.19-r01; 0.25 for 0.9.19-r02; 0.5 for 0.9.20-r01; 0.25 for 0.9.20-r05; 0.5 for 0.9.20-r06) are his own
   estimates. Row by row:
   [docs/effort-log.md](docs/effort-log.md).
 - **AI cost:** a $20/month Claude Pro plan. The 2.4 billion tokens it
@@ -84,7 +84,7 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
   `deploy/appliance/soak-test.sh` runs the appliance under continuous
   traffic, monitoring, commits and failures for a set time (20 minutes by
   default, 24 hours for the long run), recording resource use.
-- **Releases:** 65 through 2026-12-06 (0.9.20-r05); the 38 in the first
+- **Releases:** 66 through 2026-12-07 (0.9.20-r06); the 38 in the first
   nine days (through 0.9.9-r08) were each gated by the boot test. Since r08,
   version bumps and the r10 fix get the boot test, and other revisions
   run the tests that cover their change. The public history starts at
@@ -95,9 +95,9 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 | | Built the usual way (estimate) | Built with AI (from the record) |
 | --- | --- | --- |
-| Time to build | About 16 months | 29 days, Nov 8 to Dec 6, 2026 (to 0.9.20-r05) |
+| Time to build | About 16 months | 30 days, Nov 8 to Dec 7, 2026 (to 0.9.20-r06) |
 | People | One specialist, or about eight engineers | One person directing AI |
-| Human hours | 3,100 to 19,100 engineering hours | About 44.6 hours over those 29 days (27.3 in the first nine), estimated from the session transcripts |
+| Human hours | 3,100 to 19,100 engineering hours | About 45.1 hours over those 30 days (27.3 in the first nine), estimated from the session transcripts |
 | Cost | $460,000 to $1.8 million in salary and benefits | A $20/month Claude Pro plan ($760 of tokens at API list prices) |
 
 The left column is a model-based estimate; the right comes from the
@@ -321,7 +321,7 @@ been independently security-tested.
 1. **Soaks:** 24 hours of 0.9.20-r04 in QEMU, done 2026-12-06: 143 of 144
    chunks passed, 1.86 million requests with none failed, memory and open
    files flat (the one failing chunk: an IPS test probe that timed out under
-   full CPU). Still to do: a soak on a vSphere test VM.
+   full CPU). A 24-hour soak on a vSphere test VM started 2026-12-07.
 2. **0.9.20-r05, the remaining tests:** done 2026-12-06.
    - The IPS's blocks with Suricata running found one bug, fixed in r05: a
      blocked connection resumed once no rule used the IPS.
@@ -329,7 +329,12 @@ been independently security-tested.
      request of 8,038 that timed out. It is traced to a packet-queueing race
      under full CPU and isn't changed yet.
    - A vNIC added while running is named and works (QEMU).
-   - Still to do: bonds and standalone extra NICs on real ESXi.
+   - Bonds and standalone extra NICs on real ESXi: done 2026-12-07. A
+     bond failed over with no ping lost one way and one the other.
+   - **0.9.20-r06** (2026-12-07) ships the two fixes these tests found,
+     kept apart from WireGuard: a NIC moved into a bond kept its old
+     address (found on ESXi), and a rollback below 0.9.13 could leave
+     snmpd running (found by the boot test).
 3. **0.9.21-r01:** WireGuard VPN for remote access, reviewed with ChatGPT,
    with 0.9.21-r02 if the review needs fixes.
 4. **Final review and soak:** a full review with ChatGPT, the tests it calls

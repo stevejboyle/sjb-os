@@ -533,8 +533,11 @@ interfaces:
 ```
 
 In configure mode: `set interface nic5 zone dmz address 10.50.0.1/24`,
-then commit. A NIC the config doesn't use is kept down, and the firewall
-drops anything that arrives on one.
+then commit. A NIC the config doesn't use is kept down with no address,
+and the firewall drops anything that arrives on one. A bond member carries
+no address either: from 0.9.20-r06, one left from earlier use on its own
+is removed when it joins the bond (before, its route took the bond's
+traffic).
 
 A **bond** joins two or more extra NICs into one interface. The mode is
 active-backup: one member carries all the traffic, and when its link fails
