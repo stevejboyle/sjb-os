@@ -321,7 +321,10 @@ been independently security-tested.
 1. **Soaks:** 24 hours of 0.9.20-r04 in QEMU, done 2026-12-06: 143 of 144
    chunks passed, 1.86 million requests with none failed, memory and open
    files flat (the one failing chunk: an IPS test probe that timed out under
-   full CPU). A 24-hour soak on a vSphere test VM started 2026-12-07.
+   full CPU). 24 hours of 0.9.20-r05 on a vSphere test VM (ESXi, 2 vCPU,
+   6 GB), done 2026-12-08: 144 of 144 chunks passed, 9.31 million requests
+   with none failed, every IPS test probe blocked, memory and open files
+   flat.
 2. **0.9.20-r05, the remaining tests:** done 2026-12-06.
    - The IPS's blocks with Suricata running found one bug, fixed in r05: a
      blocked connection resumed once no rule used the IPS.
