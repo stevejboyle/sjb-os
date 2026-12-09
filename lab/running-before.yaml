@@ -1,0 +1,270 @@
+system:
+    hostname: sjb-fw
+    mgmt_interface: mgmt
+    app_id: "on"
+    ips: "on"
+    decryption: "on"
+zones:
+    - name: inside
+    - name: outside
+interfaces:
+    - name: mgmt
+      zone: ""
+    - name: inside
+      zone: inside
+      address: 192.168.150.1/24
+    - name: outside
+      zone: outside
+      address: 192.168.1.99/24
+addresses:
+    - name: inside-net
+      cidr: 192.168.150.0/24
+    - name: home-lan
+      cidr: 192.168.1.0/24
+    - name: home-dns-1
+      cidr: 192.168.1.97
+    - name: home-dns-2
+      cidr: 192.168.1.98
+    - name: wifi-net
+      cidr: 192.168.11.0/24
+address_groups:
+    - name: approved-dns
+      static:
+        - home-dns-1
+        - home-dns-2
+    - name: quarantine
+      tag: quarantine
+    - name: no-decrypt-hosts
+      tag: no-decrypt
+services:
+    - name: http
+      protocol: tcp
+      ports: "80"
+    - name: https
+      protocol: tcp
+      ports: "443"
+    - name: dns-udp
+      protocol: udp
+      ports: "53"
+    - name: dns-tcp
+      protocol: tcp
+      ports: "53"
+    - name: ntp
+      protocol: udp
+      ports: "123"
+    - name: mail-submission
+      protocol: tcp
+      ports: 465,587
+    - name: imaps
+      protocol: tcp
+      ports: "993"
+    - name: ping
+      protocol: icmp
+rules:
+    - name: block-quarantined
+      from:
+        - inside
+      source:
+        - quarantine
+      action: deny
+      log: true
+    - name: mgmt
+      from:
+        - outside
+      to:
+        - inside
+      source:
+        - home-lan
+        - wifi-net
+      destination:
+        - inside-net
+      action: allow
+      log: true
+    - name: block-risky-apps
+      from:
+        - inside
+      to:
+        - outside
+      application:
+        - risky-apps
+      action: reset
+      log: true
+    - name: dns-to-approved-resolvers
+      from:
+        - inside
+      to:
+        - outside
+      destination:
+        - approved-dns
+      service:
+        - dns-udp
+        - dns-tcp
+      action: allow
+      log: true
+      ips_profile: enterprise
+    - name: block-other-dns
+      from:
+        - inside
+      to:
+        - outside
+      service:
+        - dns-udp
+        - dns-tcp
+      action: reset
+      log: true
+    - name: web
+      from:
+        - inside
+      to:
+        - outside
+      service:
+        - http
+        - https
+      action: allow
+      log: true
+      ips_profile: enterprise
+    - name: time
+      from:
+        - inside
+      to:
+        - outside
+      service:
+        - ntp
+      action: allow
+      log: true
+      ips_profile: enterprise
+    - name: mail
+      from:
+        - inside
+      to:
+        - outside
+      service:
+        - mail-submission
+        - imaps
+      action: allow
+      log: true
+      ips_profile: enterprise
+    - name: ping-out
+      from:
+        - inside
+      to:
+        - outside
+      service:
+        - ping
+      action: allow
+      log: true
+    - name: deny-other-outbound
+      from:
+        - inside
+      to:
+        - outside
+      action: deny
+      log: true
+    - name: deny-inbound
+      from:
+        - outside
+      to:
+        - inside
+      action: deny
+      log: true
+application_groups:
+    - name: risky-apps
+      members:
+        - category:VPN
+        - category:Mining
+        - BitTorrent
+        - eDonkey
+        - Gnutella
+        - TeamViewer
+        - AnyDesk
+        - VNC
+        - RDP
+        - HTTP_Proxy
+        - SOCKS
+        - DoH_DoT
+nat:
+    - name: inside-out
+      from:
+        - inside
+      to:
+        - outside
+      type: masquerade
+routing:
+    - name: default
+      router_id: 192.168.1.99
+      bgp_asn: 65244
+      bgp_networks:
+        - 192.168.150.0/24
+      bgp_redistribute:
+        - connected
+bgp_neighbors:
+    - name: EX4200
+      address: 192.168.1.1
+      remote_as: 65534
+dhcp_servers:
+    - name: inside
+      range: 192.168.150.101-192.168.150.199
+      gateway: 192.168.150.1
+      dns:
+        - 192.168.1.97
+        - 192.168.1.98
+      domain: sboyle.internal
+ips_profiles:
+    - name: enterprise
+      critical: block
+      major: block
+      minor: alert
+      informational: ignore
+decryption_rules:
+    - name: never-decrypt-tagged
+      source:
+        - no-decrypt-hosts
+      action: no-decrypt
+    - name: never-decrypt-home-lan
+      destination:
+        - home-lan
+      action: no-decrypt
+    - name: decrypt-users-web
+      from:
+        - inside
+      to:
+        - outside
+      service:
+        - https
+      action: decrypt
+      profile: enterprise
+decryption_profiles:
+    - name: enterprise
+      bad_certificate: block
+      unsupported: pass
+      pinned: exclude
+decryption_exclusions:
+    - name: test-exclude
+      domains:
+        - www.sjbconsulting.ai
+    - name: github
+      domains:
+        - raw.githubusercontent.com
+    - name: os-updates-and-identity
+      domains:
+        - '*.apple.com'
+        - '*.icloud.com'
+        - '*.mzstatic.com'
+        - '*.windowsupdate.com'
+        - '*.update.microsoft.com'
+        - '*.delivery.mp.microsoft.com'
+        - login.microsoftonline.com
+        - login.live.com
+        - '*.okta.com'
+        - accounts.google.com
+    - name: collaboration-media
+      domains:
+        - '*.zoom.us'
+        - '*.webex.com'
+        - '*.teams.microsoft.com'
+        - '*.skype.com'
+    - name: pinned-apps
+      domains:
+        - '*.dropbox.com'
+        - '*.whatsapp.net'
+        - '*.signal.org'
