@@ -587,9 +587,10 @@ every subprocess has a time limit.
   its zone and address like any interface. The server key is
   `/etc/ngfw/wireguard/wg0.key` (0600), made at the first commit with it on
   (`internal/wireguard`, X25519 from crypto/ecdh). netdev owns the link of
-  kind wireguard: creates it, writes `/run/sjb-os/wg0.conf` and runs `wg
-  syncconf` (peers change without dropping the others), deletes it when
-  off. The resync leaves out peers whose user is disabled or deleted (not
+  kind wireguard: creates it, writes `/etc/wireguard/sjb-os-wg0.conf`
+  (0600; an AppArmor profile for wg lets it read keys there only) and
+  runs `wg syncconf` (peers change without dropping the others), deletes
+  it when off. The resync leaves out peers whose user is disabled or deleted (not
   locked). The compiler opens the listen port in the input chain
   (`wireguard:wg0`). A 10 s poll of `wg show wg0 dump`, outside d.mu,
   registers each connected peer's address (handshake within 3 min) under

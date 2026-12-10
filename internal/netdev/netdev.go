@@ -123,7 +123,11 @@ type Exec struct {
 	WG    string
 	RunWG func(args ...string) ([]byte, error)
 	// WGConf is where the tunnel's config is written for wg syncconf
-	// (default /run/sjb-os/wg0.conf, mode 0600).
+	// (default /etc/wireguard/sjb-os-wg0.conf, mode 0600, in a 0700
+	// directory). It holds the server's private key, so it sits where wg
+	// may read keys: Ubuntu's AppArmor profile for wg (not in Debian 13
+	// yet) lets it open files under /etc/wireguard only, and refused
+	// /run/sjb-os with "fopen: Permission denied".
 	WGConf string
 }
 
@@ -131,7 +135,7 @@ func (e Exec) wgConf() string {
 	if e.WGConf != "" {
 		return e.WGConf
 	}
-	return "/run/sjb-os/wg0.conf"
+	return "/etc/wireguard/sjb-os-wg0.conf"
 }
 
 func (e Exec) wg(args ...string) ([]byte, error) {
@@ -455,7 +459,7 @@ func (e Exec) wireguard(w WireGuard, have map[string]link) error {
 
 // writePrivate writes a file only root can read, atomically.
 func writePrivate(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")

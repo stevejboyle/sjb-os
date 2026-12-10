@@ -274,7 +274,7 @@ exit
 	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 20); do [[ $(root_run systemctl is-active lldpd) == active ]] && break; sleep 1; done
 	pre="$(root_run 'cat /sys/class/net/lag1/bonding/slaves 2>&1') $(root_run systemctl is-active lldpd)"
-	wpre=$(root_run 'ip -br link show wg0 2>&1; ls /run/sjb-os/wg0.conf 2>&1')
+	wpre=$(root_run 'ip -br link show wg0 2>&1; ls /etc/wireguard/sjb-os-wg0.conf 2>&1')
 	before=$(root_run 'cat /var/lib/ngfw/running')
 	out=$(root_run fwctl upgrade rollback 2>&1)
 	act=
@@ -295,8 +295,8 @@ exit
 		$post != *master* && $(grep -cE 'nic[34]: <([^>]*,)?UP[,>]' <<<"$post") == 0 && $(grep -c '^[0-9]*: nic[34]:' <<<"$post") == 2 ]] &&
 		pass "rollback to $BASE: lldpd stopped and its file removed, bond lag1 removed, nic3 and nic4 down and free" ||
 		fail "bond/LLDP undo: before [$pre] after [$post]"
-	wpost=$(root_run 'ip link show wg0 2>&1; ls /run/sjb-os/wg0.conf 2>&1; ls /etc/ngfw/wireguard/wg0.key 2>&1')
-	[[ $wpre == wg0*/run/sjb-os/wg0.conf* && $wpost == *"wg0\" does not exist"*"No such file"*/etc/ngfw/wireguard/wg0.key ]] &&
+	wpost=$(root_run 'ip link show wg0 2>&1; ls /etc/wireguard/sjb-os-wg0.conf 2>&1; ls /etc/ngfw/wireguard/wg0.key 2>&1')
+	[[ $wpre == wg0*/etc/wireguard/sjb-os-wg0.conf* && $wpost == *"wg0\" does not exist"*"No such file"*/etc/ngfw/wireguard/wg0.key ]] &&
 		pass "rollback to $BASE: wg0 and its config file removed (the server key kept for a later upgrade)" ||
 		fail "WireGuard undo: before [$wpre] after [$wpost]"
 	if [[ $(root_run 'test -e /etc/systemd/system/var-swap.swap && echo has') != has ]]; then
@@ -1796,7 +1796,7 @@ fi
 root_run 'ip netns del wgcn; ip link del wgo; rm -f /tmp/bt-wg.*' >/dev/null 2>&1
 script=$'configure\nset wireguard enabled off\ndelete wireguard-peer bt-laptop\ndelete interface wg0\ndelete interface wgo\ndelete zone vpn\ndelete zone wgoz\ncommit -m "boot test: vpn off"\nexit\nexit\n'
 out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
-post=$(root_run 'ip link show wg0 2>&1; ls /run/sjb-os/wg0.conf 2>&1; nft list chain inet ngfw input | grep -c wireguard')
+post=$(root_run 'ip link show wg0 2>&1; ls /etc/wireguard/sjb-os-wg0.conf 2>&1; nft list chain inet ngfw input | grep -c wireguard')
 [[ $out == *"committed revision"* && $post == *"does not exist"*"No such file"*0 ]] &&
 	pass "VPN off: wg0 deleted, its config file gone, the port closed" || fail "VPN off: ${out: -300} / $post"
 

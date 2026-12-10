@@ -42,7 +42,7 @@ diag() {
 	echo "--- kernel and tools ---"; uname -r; wg --version; command -v wg ip
 	echo "--- links in ngfw-fw ---"; ip -n ngfw-fw -d link show | grep -A2 -E "wg0|wireguard"
 	echo "--- wg show (ngfw-fw) ---"; ip netns exec ngfw-fw wg show | grep -v "private key"
-	echo "--- /run/sjb-os ---"; ls -la /run/sjb-os
+	echo "--- /etc/wireguard ---"; ls -la /etc/wireguard
 	echo "--- GET /v1/netdev ---"; curl -s --unix-socket "$SOCK" http://ngfwd/v1/netdev
 	echo "--- show vpn ---"; "$BIN/fwctl" -socket "$SOCK" shell -c "show vpn"
 }
@@ -178,7 +178,7 @@ check "tunnel: the input chain opens udp 51820 on veth-inet" bash -c 'ip netns e
 # 2. Alice's laptop.
 add_peer '{"name":"alice-laptop","user":"alice"}' "$WORK/alice.conf"
 check "add: a config with a private key and AllowedIPs" bash -c "grep -q '^PrivateKey = ' $WORK/alice.conf && grep -q '^AllowedIPs = 10.10.1.0/24, 10.99.0.1/32' $WORK/alice.conf && grep -q '^Endpoint = 203.0.113.1:51820' $WORK/alice.conf"
-check "add: the private key is kept nowhere" bash -c "! grep -rqF \"\$(awk -F' = ' '/^PrivateKey/ {print \$2}' $WORK/alice.conf)\" $WORK/state $WORK/wireguard /run/sjb-os 2>/dev/null"
+check "add: the private key is kept nowhere" bash -c "! grep -rqF \"\$(awk -F' = ' '/^PrivateKey/ {print \$2}' $WORK/alice.conf)\" $WORK/state $WORK/wireguard /etc/wireguard 2>/dev/null"
 fw commit -m "alice's laptop" >>"$WORK/commit-all.out" 2>&1 || fail "commit alice's laptop"
 keep_peers
 client wgc "$WORK/alice.conf"

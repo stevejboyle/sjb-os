@@ -64,7 +64,7 @@ outside) and manages it over SSH and the tag API on mgmt.
   removes its config, `SWAP_VERSION`, 0.9.17-r03, the swap file, and
   `LLDP_BOND_VERSION`, 0.9.20-r01, below which undo stops lldpd, removes
   its file and deletes bonds, and `WIREGUARD_VERSION`, 0.9.21-r01, below
-  which undo deletes wg0 and /run/sjb-os/wg0.conf; ngfwd's 10 s resync leaves bonds, LLDP and
+  which undo deletes wg0 and /etc/wireguard/sjb-os-wg0.conf (where wg may read keys under AppArmor); ngfwd's 10 s resync leaves bonds, LLDP and
   snmpd alone while a rollback holds the upgrade lock, and undo removes
   each config before stopping its daemon, so the units' start conditions
   refuse a restart that lands in between).
