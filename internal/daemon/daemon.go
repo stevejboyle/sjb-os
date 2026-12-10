@@ -202,7 +202,7 @@ func wantedRoutes(cfg *config.Config) []routes.Route {
 // wantedNICs returns the addresses the config sets on physical NICs other
 // than the management interface (whose address stays with the deployment);
 // a trunk gets nicaddr.TrunkOnly (no address). Bonds are netdev's, like
-// VLANs.
+// VLANs and the WireGuard tunnel.
 func wantedNICs(cfg *config.Config) map[string]string {
 	out := map[string]string{}
 	bonds := map[string]bool{}
@@ -210,7 +210,7 @@ func wantedNICs(cfg *config.Config) map[string]string {
 		bonds[b.Name] = true
 	}
 	for _, in := range cfg.Interfaces {
-		if _, _, vlan := config.ParseVLAN(in.Name); vlan || in.Name == cfg.System.MgmtInterface || bonds[in.Name] {
+		if _, _, vlan := config.ParseVLAN(in.Name); vlan || in.Name == cfg.System.MgmtInterface || bonds[in.Name] || in.Name == config.WireGuardDevice {
 			continue
 		}
 		switch {

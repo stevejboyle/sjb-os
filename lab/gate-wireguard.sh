@@ -26,19 +26,32 @@ cleanup() {
 	for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
 	wait 2>/dev/null
 	./lab/topology.sh down >/dev/null
-	(( FAILS > 0 )) && { echo "--- ngfwd log ---"; cat "$WORK/ngfwd.log" 2>/dev/null; }
+	if (( FAILS > 0 )); then
+		echo "--- ngfwd log ---"; cat "$WORK/ngfwd.log" 2>/dev/null
+		echo "--- at the first failure ---"; cat "$WORK/diag.txt" 2>/dev/null
+	fi
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
 
 pass() { echo "PASS  $*"; }
-fail() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
+fail() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); (( FAILS == 1 )) && diag >"$WORK/diag.txt" 2>&1; }
+# diag: the state behind the first failure (the cleanup has torn it down).
+diag() {
+	echo "--- commit outputs ---"; cat "$WORK/commit-all.out"
+	echo "--- kernel and tools ---"; uname -r; wg --version; command -v wg ip
+	echo "--- links in ngfw-fw ---"; ip -n ngfw-fw -d link show | grep -A2 -E "wg0|wireguard"
+	echo "--- wg show (ngfw-fw) ---"; ip netns exec ngfw-fw wg show | grep -v "private key"
+	echo "--- /run/sjb-os ---"; ls -la /run/sjb-os
+	echo "--- GET /v1/netdev ---"; curl -s --unix-socket "$SOCK" http://ngfwd/v1/netdev
+	echo "--- show vpn ---"; "$BIN/fwctl" -socket "$SOCK" shell -c "show vpn"
+}
 check() { local d=$1; shift; if "$@"; then pass "$d"; else fail "$d"; fi; }
 fw() { "$BIN/fwctl" -socket "$SOCK" "$@"; }
 fwns() { ip netns exec ngfw-fw "$@"; }
 inet() { ip netns exec ngfw-inet "$@"; }
 api() { curl -s --unix-socket "$SOCK" -X "$1" "http://ngfwd$2" ${3:+-H 'Content-Type: application/json' -d "$3"}; }
-commit() { fw load "$1" >/dev/null && fw commit -m "$2" >"$WORK/commit.out" 2>&1 || fail "commit $2: $(tail -1 "$WORK/commit.out")"; }
+commit() { fw load "$1" >/dev/null && fw commit -m "$2" >"$WORK/commit.out" 2>&1 || fail "commit $2: $(tail -1 "$WORK/commit.out")"; { echo "== $2"; cat "$WORK/commit.out"; } >>"$WORK/commit-all.out"; }
 waitfor() { # waitfor SECONDS CMD...: until CMD succeeds
 	local n=$(($1 * 5)); shift
 	for _ in $(seq "$n"); do "$@" && return 0; sleep 0.2; done
@@ -166,7 +179,7 @@ check "tunnel: the input chain opens udp 51820 on veth-inet" bash -c 'ip netns e
 add_peer '{"name":"alice-laptop","user":"alice"}' "$WORK/alice.conf"
 check "add: a config with a private key and AllowedIPs" bash -c "grep -q '^PrivateKey = ' $WORK/alice.conf && grep -q '^AllowedIPs = 10.10.1.0/24, 10.99.0.1/32' $WORK/alice.conf && grep -q '^Endpoint = 203.0.113.1:51820' $WORK/alice.conf"
 check "add: the private key is kept nowhere" bash -c "! grep -rqF \"\$(awk -F' = ' '/^PrivateKey/ {print \$2}' $WORK/alice.conf)\" $WORK/state $WORK/wireguard /run/sjb-os 2>/dev/null"
-fw commit -m "alice's laptop" >/dev/null 2>&1 || fail "commit alice's laptop"
+fw commit -m "alice's laptop" >>"$WORK/commit-all.out" 2>&1 || fail "commit alice's laptop"
 keep_peers
 client wgc "$WORK/alice.conf"
 check "connect: the device pings the tunnel address through wg0" waitfor 10 reach 10.99.0.1
