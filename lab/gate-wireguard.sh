@@ -22,7 +22,9 @@ SOCK=$WORK/ngfwd.sock
 FAILS=0
 PIDS=()
 
+CLIENT_CONFS=()
 cleanup() {
+	rm -f "${CLIENT_CONFS[@]}"
 	for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
 	wait 2>/dev/null
 	./lab/topology.sh down >/dev/null
@@ -137,17 +139,21 @@ EOF
 # peers.yaml: the candidate's wireguard_peers, so later loads keep them.
 keep_peers() { fw show candidate 2>/dev/null | awk '/^wireguard_peers:/ {p=1; print; next} p && /^[a-z_]+:/ {p=0} p' >"$WORK/peers.yaml"; }
 
-# client NAME CONFIG-FILE: the device in ngfw-inet as interface NAME.
+# client NAME CONFIG-FILE: the device in ngfw-inet as interface NAME. Its
+# config goes in /etc/wireguard (removed at exit): an AppArmor profile for
+# wg (Ubuntu's, on CI runners) lets it open files only there.
 client() {
 	inet ip link del "$1" 2>/dev/null
 	inet ip link add "$1" type wireguard
-	python3 - "$2" >"$WORK/$1.wg" <<'EOF'
+	mkdir -p -m 0700 /etc/wireguard
+	CLIENT_CONFS+=("/etc/wireguard/sjb-gate-$1.conf")
+	python3 - "$2" >"/etc/wireguard/sjb-gate-$1.conf" <<'EOF'
 import sys
 for l in open(sys.argv[1]):
     if l.split("=")[0].strip() not in ("Address", "DNS"):
         sys.stdout.write(l)
 EOF
-	inet wg setconf "$1" "$WORK/$1.wg" || return 1
+	inet wg setconf "$1" "/etc/wireguard/sjb-gate-$1.conf" || return 1
 	inet ip addr add "$(awk -F' = ' '/^Address/ {print $2}' "$2")" dev "$1"
 	inet ip link set "$1" up
 	inet ip route replace 10.10.1.0/24 dev "$1"
@@ -181,7 +187,7 @@ check "add: a config with a private key and AllowedIPs" bash -c "grep -q '^Priva
 check "add: the private key is kept nowhere" bash -c "! grep -rqF \"\$(awk -F' = ' '/^PrivateKey/ {print \$2}' $WORK/alice.conf)\" $WORK/state $WORK/wireguard /etc/wireguard 2>/dev/null"
 fw commit -m "alice's laptop" >>"$WORK/commit-all.out" 2>&1 || fail "commit alice's laptop"
 keep_peers
-client wgc "$WORK/alice.conf"
+client wgc "$WORK/alice.conf" || fail "connect: the device's config won't load"
 check "connect: the device pings the tunnel address through wg0" waitfor 10 reach 10.99.0.1
 check "connect: show vpn peers says connected" waitfor 15 bash -c "$BIN/fwctl -socket $SOCK shell -c 'show vpn peers' | grep -E '^alice-laptop ' | grep -q connected"
 check "tags: 10.99.0.2 carries vpn and vpn-user.alice" waitfor 15 bash -c "$(declare -f api tagged); SOCK=$SOCK; tagged vpn-user.alice && tagged vpn"
@@ -204,7 +210,7 @@ check "rekey: a new private key" bash -c "! cmp -s <(grep PrivateKey $WORK/alice
 fw commit -m "alice rekeyed" >/dev/null 2>&1 || fail "commit rekey"
 keep_peers
 check "rekey: the old config no longer gets through" bash -c "$(declare -f inet noreach); sleep 1; noreach 10.10.1.10"
-client wgc "$WORK/alice2.conf"
+client wgc "$WORK/alice2.conf" || fail "rekey: the new config won't load"
 check "rekey: the new config works" waitfor 25 reach 10.10.1.10
 
 # 5. The CLI.
