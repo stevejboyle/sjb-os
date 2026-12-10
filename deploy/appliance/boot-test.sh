@@ -269,10 +269,12 @@ exit
 	# the rollback to a version without them (sjb-migrate undo) stops lldpd,
 	# removes its file and the bond, and leaves the members down.
 	for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' lldpd" 2>/dev/null) == installed ]] && break; sleep 2; done
-	script=$'configure\nset application-group rbtest member [ youtube category:vpn ]\nset bond lag1 members [ nic3 nic4 ]\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset lldp enabled on\ncommit -m "boot test: before rollback to base"\nexit\nexit\n'
+	for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' wireguard-tools" 2>/dev/null) == installed ]] && break; sleep 2; done
+	script=$'configure\nset application-group rbtest member [ youtube category:vpn ]\nset bond lag1 members [ nic3 nic4 ]\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset lldp enabled on\nset zone vpn\nset interface wg0 zone vpn address 10.99.0.1/24\nset wireguard enabled on\ncommit -m "boot test: before rollback to base"\nexit\nexit\n'
 	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 20); do [[ $(root_run systemctl is-active lldpd) == active ]] && break; sleep 1; done
 	pre="$(root_run 'cat /sys/class/net/lag1/bonding/slaves 2>&1') $(root_run systemctl is-active lldpd)"
+	wpre=$(root_run 'ip -br link show wg0 2>&1; ls /run/sjb-os/wg0.conf 2>&1')
 	before=$(root_run 'cat /var/lib/ngfw/running')
 	out=$(root_run fwctl upgrade rollback 2>&1)
 	act=
@@ -293,6 +295,10 @@ exit
 		$post != *master* && $(grep -cE 'nic[34]: <([^>]*,)?UP[,>]' <<<"$post") == 0 && $(grep -c '^[0-9]*: nic[34]:' <<<"$post") == 2 ]] &&
 		pass "rollback to $BASE: lldpd stopped and its file removed, bond lag1 removed, nic3 and nic4 down and free" ||
 		fail "bond/LLDP undo: before [$pre] after [$post]"
+	wpost=$(root_run 'ip link show wg0 2>&1; ls /run/sjb-os/wg0.conf 2>&1; ls /etc/ngfw/wireguard/wg0.key 2>&1')
+	[[ $wpre == wg0*/run/sjb-os/wg0.conf* && $wpost == *"wg0\" does not exist"*"No such file"*/etc/ngfw/wireguard/wg0.key ]] &&
+		pass "rollback to $BASE: wg0 and its config file removed (the server key kept for a later upgrade)" ||
+		fail "WireGuard undo: before [$wpre] after [$wpost]"
 	if [[ $(root_run 'test -e /etc/systemd/system/var-swap.swap && echo has') != has ]]; then
 		sw=$(root_run 'swapon --noheadings --show=NAME; ls /var/swap 2>&1; sysctl -n vm.swappiness')
 		[[ $sw != *"/var/swap "* && $sw != */var/swap$'\n'* && $sw == *"No such file"*60 ]] &&
@@ -1739,6 +1745,59 @@ fi
 for _ in $(seq 15); do [[ $(root_run "journalctl -u ngfwd -b --no-pager -o cat | grep -c 'LLDP neighbour heard.*lldp-peer'") -ge 1 ]] && break; sleep 3; done
 [[ $(root_run "journalctl -u ngfwd -b --no-pager -o cat | grep -c 'LLDP neighbour heard.*lldp-peer'") -ge 1 ]] &&
 	pass "ngfwd logged the new LLDP neighbour" || fail "no 'LLDP neighbour heard' in ngfwd's log"
+
+# --- remote access VPN (WireGuard, 0.9.21) -------------------------------------------
+# A device in a namespace (wgcn) across a veth (wgo, the listen interface)
+# gets its config from request vpn peer add over SSH, connects, and pings
+# the tunnel address through wg0 (its only route there).
+for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' wireguard-tools qrencode" 2>/dev/null) == installedinstalled ]] && break; sleep 2; done
+wp=$(root_run "dpkg-query -W -f='\${Package} \${Version} \${db:Status-Status}\n' wireguard-tools qrencode; modinfo -F name wireguard; ip link show wg0 2>&1")
+[[ $(grep -c ' installed$' <<<"$wp") == 2 && $wp == *$'\nwireguard\n'* && $wp == *"does not exist"* ]] &&
+	pass "wireguard-tools and qrencode installed, the kernel has WireGuard, no wg0 until it is turned on" || fail "WireGuard packages/module: $wp"
+root_run 'set -e
+	ip netns add wgcn
+	ip link add wgo type veth peer name wgi; ip link set wgi netns wgcn
+	ip link set wgo up; ip -n wgcn link set lo up; ip -n wgcn link set wgi up
+	ip -n wgcn addr add 10.95.0.10/24 dev wgi' >/dev/null 2>&1
+script=$'configure\nset zone wgoz\nset interface wgo zone wgoz address 10.95.0.1/24\nset zone vpn\nset interface wg0 zone vpn address 10.99.0.1/24\nset wireguard enabled on listen-interface wgo endpoint 10.95.0.1 networks [ 10.10.1.0/24 ]\ncommit -m "boot test: vpn on"\nexit\nexit\n'
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+wi=$(root_run 'ip -4 -br addr show wg0; wg show wg0 listen-port; stat -c %a /etc/ngfw/wireguard/wg0.key; nft list chain inet ngfw input | grep wireguard')
+[[ $out == *"committed revision"* && $wi == *10.99.0.1/24* && $wi == *$'\n51820\n600\n'* && $wi == *'iifname "wgo" udp dport 51820 accept'* ]] &&
+	pass "VPN on: wg0 up with 10.99.0.1/24, listening on 51820 (wgo), server key 0600, the port open in the input chain" || fail "VPN on: ${out: -300} / $wi"
+add=$(cli_run request vpn peer add bt-laptop user "$ADMIN" 2>&1)
+conf=$(awk '/^\[Interface\]/ {p=1} p && NF==0 && seen {exit} p {print; if (/PersistentKeepalive/) seen=1}' <<<"$add")
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'configure\ncommit -m "boot test: vpn device"\nexit\nexit\n' 2>&1)
+[[ $conf == *"PrivateKey = "*"Endpoint = 10.95.0.1:51820"* && $add == *"█"* ]] &&
+	pass "request vpn peer add: the device's config and a QR code, once" || fail "peer add: ${add:0:600}"
+root_run "cat >/tmp/bt-wg.conf" <<<"$conf"
+root_run 'set -e
+	addr=$(awk -F" = " "/^Address/ {print \$2}" /tmp/bt-wg.conf)
+	grep -vE "^(Address|DNS) =" /tmp/bt-wg.conf >/tmp/bt-wg.set
+	ip -n wgcn link add wgc type wireguard
+	ip netns exec wgcn wg setconf wgc /tmp/bt-wg.set
+	ip -n wgcn addr add "$addr" dev wgc; ip -n wgcn link set wgc up
+	ip -n wgcn route add 10.99.0.1/32 dev wgc' >/dev/null 2>&1
+ok=
+for _ in $(seq 10); do root_run 'ip netns exec wgcn ping -c 1 -W 1 10.99.0.1' >/dev/null 2>&1 && { ok=1; break; }; sleep 1; done
+vp=
+for _ in $(seq 15); do vp=$(cli_run show vpn peers 2>&1); grep -E '^bt-laptop ' <<<"$vp" | grep -q connected && break; sleep 2; done
+tg=$(cli_run show tags 2>&1)
+[[ -n $ok ]] && grep -E '^bt-laptop ' <<<"$vp" | grep -q connected && [[ $tg == *"vpn-user.$ADMIN"* ]] &&
+	pass "a device connects through wgo: pings 10.99.0.1 through the tunnel, show vpn peers says connected, its address tagged vpn-user.$ADMIN" ||
+	fail "VPN device: ping=${ok:-no} / $vp / $(grep vpn <<<"$tg")"
+if [[ -n ${pk:-} ]]; then
+	vm=
+	for _ in $(seq 5); do vm=$(curl -sk -H "Authorization: Bearer $pk" "https://127.0.0.1:$API_PORT/metrics" | grep '^sjbos_vpn_'); [[ $vm == *"sjbos_vpn_peers_connected 1"* ]] && break; sleep 3; done
+	[[ $vm == *"sjbos_vpn_peers_connected 1"* && $vm == *'sjbos_vpn_peer_rx_bytes{peer="bt-laptop"'* ]] && pass "the scrape counts the connected VPN device" || fail "vpn metrics: $vm"
+fi
+[[ $(root_run "journalctl -u ngfwd -b --no-pager -o cat | grep -c 'VPN peer connected.*bt-laptop'") -ge 1 ]] &&
+	pass "ngfwd logged the device connecting" || fail "no 'VPN peer connected' in ngfwd's log"
+root_run 'ip netns del wgcn; ip link del wgo; rm -f /tmp/bt-wg.*' >/dev/null 2>&1
+script=$'configure\nset wireguard enabled off\ndelete wireguard-peer bt-laptop\ndelete interface wg0\ndelete interface wgo\ndelete zone vpn\ndelete zone wgoz\ncommit -m "boot test: vpn off"\nexit\nexit\n'
+out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
+post=$(root_run 'ip link show wg0 2>&1; ls /run/sjb-os/wg0.conf 2>&1; nft list chain inet ngfw input | grep -c wireguard')
+[[ $out == *"committed revision"* && $post == *"does not exist"*"No such file"*0 ]] &&
+	pass "VPN off: wg0 deleted, its config file gone, the port closed" || fail "VPN off: ${out: -300} / $post"
 
 # --- SNMP across a reboot, then off (M-04) -----------------------------------------
 # SNMP is still on from the IPS section (with the rotated passphrase). After

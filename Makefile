@@ -1,4 +1,4 @@
-.PHONY: build test validate lab-up lab-down lab-status lab-smoke lab-gate1 lab-gate-sessions lab-gate-decrypt lab-gate-nat lab-gate-trunk lab-gate-bond lab-gate-logfwd lab-gate-users lab-gate-geo harness-test clean
+.PHONY: build test validate lab-up lab-down lab-status lab-smoke lab-gate1 lab-gate-sessions lab-gate-decrypt lab-gate-nat lab-gate-trunk lab-gate-bond lab-gate-logfwd lab-gate-users lab-gate-geo lab-gate-wireguard harness-test clean
 
 build:
 	go build -o bin/ ./cmd/...
@@ -64,6 +64,12 @@ lab-gate-logfwd:
 # test country database.
 lab-gate-geo:
 	./lab/gate-geo.sh
+
+# WireGuard gate: a client device over veth-inet, rules by user tag,
+# disable/enable, rekey, full tunnel, off (needs wireguard-tools and the
+# kernel's WireGuard).
+lab-gate-wireguard:
+	./lab/gate-wireguard.sh
 
 # Users and roles on a real Debian system. It creates accounts and rewrites
 # PAM, so it runs in a throwaway container (Docker; Linux binaries in bin/).

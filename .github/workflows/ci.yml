@@ -59,6 +59,10 @@ jobs:
           # The gate runs its own lldpd: stop the one the package starts.
           sudo systemctl stop lldpd || true
           sudo make lab-gate-bond
+      - name: WireGuard gate (a device, rules by user tag, disable, rekey, full tunnel, off)
+        run: |
+          sudo apt-get install -y -qq wireguard-tools
+          sudo make lab-gate-wireguard
       - name: Log forwarding gate (syslog over UDP, TCP and TLS; backup round trip)
         run: sudo make lab-gate-logfwd
       - name: TLS decryption gate (decrypting)
