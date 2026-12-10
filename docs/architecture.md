@@ -580,6 +580,23 @@ every subprocess has a time limit.
   adds `master agentx` and lldpd serves LLDP-MIB as a subagent. Neighbours
   come from `lldpcli -f json0`: live for `GET /v1/lldp` (no d.mu), and a
   30 s poll that logs changes and feeds `sjbos_lldp_neighbors`.
+- **Remote access VPN (0.9.21-r01):** the kernel's WireGuard, one tunnel
+  `wg0`. Config: `wireguard` (on/off, listen interface and port, endpoint,
+  split networks or full tunnel, DNS) and the top-level `wireguard_peers`
+  (name, user, public key, address); wg0 is listed under `interfaces` with
+  its zone and address like any interface. The server key is
+  `/etc/ngfw/wireguard/wg0.key` (0600), made at the first commit with it on
+  (`internal/wireguard`, X25519 from crypto/ecdh). netdev owns the link of
+  kind wireguard: creates it, writes `/run/sjb-os/wg0.conf` and runs `wg
+  syncconf` (peers change without dropping the others), deletes it when
+  off. The resync leaves out peers whose user is disabled or deleted (not
+  locked). The compiler opens the listen port in the input chain
+  (`wireguard:wg0`). A 10 s poll of `wg show wg0 dump`, outside d.mu,
+  registers each connected peer's address (handshake within 3 min) under
+  the tags `vpn` and `vpn-user.<user>` with a 3 min TTL, and logs connects
+  and disconnects. `request vpn peer add` makes the device's keys, edits
+  the candidate through cliconf and returns the config once; only the
+  public key is kept. Encrypted backups carry the server key.
 - **SJB-OS-MIB:** `pass_persist` to `fwctl snmp-pass`, which reads
   `/run/sjb-os/metrics.json` (saved every 15 s while SNMP is on, group
   Debian-snmp). It needs no access to ngfwd's socket. A snapshot older

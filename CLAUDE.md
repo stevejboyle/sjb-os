@@ -63,7 +63,8 @@ outside) and manages it over SSH and the tag API on mgmt.
   likewise `SNMP_VERSION`, 0.9.13-r01, below which undo stops snmpd and
   removes its config, `SWAP_VERSION`, 0.9.17-r03, the swap file, and
   `LLDP_BOND_VERSION`, 0.9.20-r01, below which undo stops lldpd, removes
-  its file and deletes bonds; ngfwd's 10 s resync leaves bonds, LLDP and
+  its file and deletes bonds, and `WIREGUARD_VERSION`, 0.9.21-r01, below
+  which undo deletes wg0 and /run/sjb-os/wg0.conf; ngfwd's 10 s resync leaves bonds, LLDP and
   snmpd alone while a rollback holds the upgrade lock, and undo removes
   each config before stopping its daemon, so the units' start conditions
   refuse a restart that lands in between).
@@ -197,6 +198,12 @@ internal/netdev/    VRF devices (vrf-<name>), bonds (all kind bond: active-backu
                     address and comes up; every nicN the config doesn't use
                     is kept down and unenslaved; the compiler drops input on
                     an unzoned iifname "nic*"
+internal/wireguard/ remote access VPN: keys (X25519, crypto/ecdh), server key in
+                    /etc/ngfw/wireguard, client and server configs, wg dump
+                    parsing, QR codes (qrencode); netdev owns wg0 (kind
+                    wireguard, `wg syncconf`); the compiler opens the listen
+                    port (input, comment wireguard:wg0); daemon/wireguard.go
+                    polls connected peers into tags vpn and vpn-user.<user>
 internal/nicnames/  names extra NICs nic3, nic4, ... (ngfwd -nic-link-dir)
 internal/lldp/      LLDP: config -> /etc/lldpd.d/sjb-os.conf, neighbours from
                     lldpcli json0; lldpd's unit drop-in makes that file a

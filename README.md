@@ -285,6 +285,9 @@ own ESXi lab):
   server (Kea).
 - Extra NICs and active-backup bonds of them, and LLDP with neighbours in
   the CLI, the web UI and LLDP-MIB (0.9.20-r01).
+- Remote access VPN over WireGuard (0.9.21-r01): one tunnel, devices that
+  belong to SJB-OS users, configs and QR codes made on the appliance, and
+  rules by user through tags while a device is connected.
 - A web UI and a captive configure-and-commit CLI; traffic, threat,
   decryption and system logs with queries; dashboard statistics.
 - Log forwarding to syslog servers or a SIEM (0.9.11-r01): RFC 5424 over

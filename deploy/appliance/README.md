@@ -631,6 +631,100 @@ the link itself.
   `show lldp` may say "isn't installed yet" for a minute after an upgrade.
 - A rollback to a version before 0.9.20-r01 stops lldpd.
 
+## Remote access VPN (WireGuard)
+
+People reach inside networks from their laptops and phones over
+WireGuard (0.9.21-r01 and later). There is one tunnel, `wg0`, on the
+firewall; each device is a peer that belongs to an SJB-OS user. The
+firewall makes each device's keys and gives you a ready config (and a QR
+code for the WireGuard mobile apps) once; it keeps only the device's
+public key.
+
+**Setting it up** (web UI: Networking → Remote access VPN, or configure
+mode):
+
+1. A zone for VPN clients, and interface `wg0` in it with the tunnel's
+   own address. The subnet is the clients' pool (a /24 holds 253
+   devices):
+   ```
+   set zone vpn
+   set interface wg0 zone vpn address 10.99.0.1/24
+   ```
+2. The tunnel. `endpoint` is the public name or address devices connect
+   to (the outside address, or a name pointing at it; add `:port` if a
+   router in front forwards another port):
+   ```
+   set wireguard enabled on
+   set wireguard endpoint vpn.example.com
+   set wireguard networks [ inside-net ]
+   set wireguard dns [ 10.10.1.53 ]     # optional
+   ```
+   Clients connect on `outside`, UDP 51820, unless you set
+   `listen-interface` or `port`; the firewall opens that port by itself.
+3. Rules from zone vpn to what people may reach (nothing passes
+   otherwise), then commit.
+
+```yaml
+interfaces:
+  - {name: wg0, zone: vpn, address: 10.99.0.1/24}
+wireguard:
+  enabled: "on"
+  endpoint: vpn.example.com
+  networks: [inside-net]      # addresses, groups or prefixes
+  dns: [10.10.1.53]
+wireguard_peers:
+  - {name: alice-laptop, user: alice, public_key: "…", address: 10.99.0.10}
+```
+
+**Adding a device:** Add device on the page, or
+
+```
+admin@sjb-fw> request vpn peer add alice-laptop user alice
+```
+
+It picks the next free tunnel address, makes the keys, adds the peer to
+the candidate and shows the device's config (and QR code) **once**:
+import it into the WireGuard app then, since the private key isn't kept
+anywhere. Commit to let the device connect. If the device made its own
+keys, give `public-key <key>`: the config then has a placeholder for the
+private key. One device per peer: a config used on two devices at once
+makes them knock each other off.
+
+- **Split or full tunnel.** By default devices send only `networks` (and
+  the tunnel's own address) through the tunnel. `set wireguard
+  full-tunnel yes` sends everything; the firewall then needs a
+  masquerade NAT entry from zone vpn to outside, or clients have no
+  internet (the commit warns).
+- **Rules by user.** While a device is connected (a handshake within 3
+  minutes), its tunnel address carries the tags `vpn` and
+  `vpn-user.<user>`. Address groups with `tag: vpn-user.alice` let rules
+  follow the person, whatever address their device has. The tags drop
+  3 minutes after the device goes quiet.
+- **Disabling or deleting a user** cuts their devices off within 10
+  seconds (their peers leave the tunnel), and re-enabling them brings
+  them back. A user locked out by wrong passwords keeps their VPN: the
+  lockout is about logins. `set wireguard-peer NAME disabled yes` turns
+  off one device.
+- **Rekeying.** `request vpn peer rekey NAME` issues a new config for a
+  lost or replaced device (the old one stops at the next commit). `request
+  vpn server rekey` replaces the firewall's own key: every device then
+  needs a new config.
+- `show vpn` shows the tunnel, `show vpn peers` each device: state
+  (connected, idle, disabled, left out and why), where it connects from,
+  the last handshake and traffic. "VPN peer connected/disconnected" lines
+  go to the system log (and log forwarding). Prometheus has
+  `sjbos_vpn_peers_connected` and per-device traffic and handshake
+  metrics; SNMP's IF-MIB lists wg0 like any interface.
+- The server key lives in `/etc/ngfw/wireguard` (root only), never in the
+  config. Encrypted backups (with accounts) carry it.
+- **On ESXi** nothing special is needed: the outside port group must let
+  UDP 51820 in from the internet (or a router in front must forward it).
+- The tunnel uses Debian's kernel WireGuard and `wireguard-tools`, shipped
+  with the release. Upgrades install the tools in the background, so the
+  status may say "isn't installed yet" for a minute after an upgrade.
+- A rollback to a version before 0.9.21-r01 removes wg0; the server key
+  stays for a later upgrade.
+
 ## BGP and OSPF
 
 SJB-OS runs BGP and OSPF with FRRouting, configured like everything else
@@ -957,6 +1051,7 @@ their own account.
 | `decryption-ca` | The decryption CA: generate or import |
 | `certificates` | The management certificate (web UI and tag API): import, or back to self-signed |
 | `logging` | Log forwarding: the syslog servers (a SIEM) the logs go to |
+| `vpn` | Remote access VPN: its settings and devices, issuing and rekeying device configs, the server key |
 | `tags` | Tag registrations |
 | `monitoring` | Logs, statistics, applications, ARP, routing status, ping (view only) |
 | `revisions` | Commit history; change: confirm a commit, roll back |
@@ -2009,7 +2104,7 @@ The boot test checks all of this, across a reboot.
 ## Backing up and restoring the configuration
 
 A backup is one text file holding the running config, and optionally the
-users, roles, API keys and SNMP credentials. It is plain text so it can travel through
+users, roles, API keys, SNMP credentials and the VPN server key. It is plain text so it can travel through
 the CLI's copy and paste as well as the web UI:
 
 ```
@@ -2024,7 +2119,8 @@ eyJoZWFkZXIiOnsiZm9ybWF0Ijoic2piLW9zLWJhY2t1cCIs...
   file (but not a deliberate edit).
 - **With users, roles and API keys:** superusers only, and always
   encrypted (AES-256-GCM, with a key made from your passphrase by
-  PBKDF2-SHA256): the file then holds the API keys, the SNMP credentials
+  PBKDF2-SHA256): the file then holds the API keys, the SNMP credentials,
+  the VPN server key
   and both password
   hashes of every user (the web UI's and the login's), so keep it like a
   password. Without the passphrase it can't be restored.
@@ -2054,7 +2150,7 @@ give the passphrase if it has one.
   CLI use `commit -m "restore" -confirm 10m`, so a backup from another
   firewall (other interfaces, other addresses) rolls back on its own if
   you lose access. `revert` discards it.
-- **Users, roles, API keys and SNMP credentials** (superusers) take effect at once: they are
+- **Users, roles, API keys, SNMP credentials and the VPN server key** (superusers) take effect at once: they are
   not part of the config's revisions, so a config rollback never undoes
   them. The backup's custom roles are added or replace those of the same
   name; its users are added or updated with their role, enabled or
@@ -2062,7 +2158,10 @@ give the passphrase if it has one.
   the console and the web UI); users the backup doesn't have are kept,
   and `admin` and the user restoring are left as they are. The tag API key
   file is replaced and the new keys work at once. Restored users' sessions
-  end.
+  end. With the VPN server key restored, devices issued on the old
+  firewall connect to the new one (once its endpoint points there). A
+  config-only backup has no key: a new appliance makes its own, and
+  every device needs a new config (`request vpn peer rekey`).
 - A backup from a newer SJB-OS whose format or config this version can't
   read is refused; upgrade first.
 
@@ -2563,6 +2662,11 @@ unchanged. The full history lives in `/var/lib/ngfw/revisions/`.
   receiver that is often down.
 - Bonds are active-backup only (no LACP), and extra NICs are only bond
   members. LLDP has no LLDP-MED and no per-interface transmit settings.
+- The remote access VPN has one tunnel (wg0) and is for people's devices
+  only: no site-to-site tunnels, no IPv6 inside the tunnel, and no
+  sign-in beyond the device's key (no second factor). Tested in the lab
+  and the QEMU boot test, not yet with phones and laptops across the
+  internet.
 - Restoring users and roles merges (it never deletes a user or role) and
   applies at once; only the config restore goes through commit and
   rollback.
