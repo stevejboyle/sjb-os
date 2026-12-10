@@ -39,6 +39,7 @@ type Snapshot struct {
 	Tags       []TagCount   `json:"tags"`
 	Bonds      []Bond       `json:"bonds,omitempty"`
 	LLDP       *LLDP        `json:"lldp,omitempty"` // nil: LLDP off or not polled yet
+	VPN        *VPN         `json:"vpn,omitempty"`  // nil: the remote access VPN is off
 	Threats    []ThreatStat `json:"threats"`        // IPS matches by severity (same data as IPS.Matches, as rows)
 
 	// Sections says how fresh each independently collected part is (see
@@ -170,6 +171,21 @@ type BondMember struct {
 	Up       bool   `json:"up"`
 	Active   bool   `json:"active"`
 	Failures uint64 `json:"link_failures"`
+}
+
+// VPN is the remote access tunnel's devices at the last poll (10 s).
+type VPN struct {
+	Connected int         `json:"connected"`
+	Peers     []VPNDevice `json:"peers"`
+}
+
+// VPNDevice is one peer. LastHandshake is Unix seconds, 0 for never.
+type VPNDevice struct {
+	Name          string `json:"name"`
+	User          string `json:"user"`
+	RxBytes       uint64 `json:"rx_bytes"`
+	TxBytes       uint64 `json:"tx_bytes"`
+	LastHandshake int64  `json:"last_handshake"`
 }
 
 // LLDP is the neighbours heard per port at the last poll.

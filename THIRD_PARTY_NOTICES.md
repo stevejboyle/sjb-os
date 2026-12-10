@@ -24,7 +24,7 @@ Debian's (below).
 
 The image is Debian 13 ("trixie"). Upgrade bundles carry Debian's own
 packages for what older images lack (FRR, Kea, Suricata, net-snmp's snmpd, lldpd,
-libnetfilter-queue1, ca-certificates and their dependencies) under
+wireguard-tools, qrencode, libnetfilter-queue1, ca-certificates and their dependencies) under
 `/usr/share/sjb-os/packages`. The main ones:
 
 | Package | Purpose | License |
@@ -34,6 +34,8 @@ libnetfilter-queue1, ca-certificates and their dependencies) under
 | kea-dhcp4-server | DHCP server | MPL-2.0 |
 | snmpd (net-snmp) | SNMP agent | BSD-style (net-snmp's COPYING, several BSD licenses) |
 | lldpd | LLDP (IEEE 802.1AB) | ISC |
+| wireguard-tools | The wg tool for the remote access VPN (the WireGuard protocol itself is in Debian's kernel) | GPL-2.0-only |
+| qrencode, libqrencode4 | QR codes of VPN client configs | LGPL-2.1-or-later |
 | nftables, conntrack | Packet filtering, connection tracking | GPL-2.0 |
 | libnetfilter-queue1, libnetfilter-conntrack3, libnfnetlink0 | appidd's kernel interfaces | GPL-2.0-or-later |
 | libmnl0 | netlink library | LGPL-2.1-or-later |
@@ -122,3 +124,10 @@ When a rule uses an IPS profile, the appliance downloads the **Emerging
 Threats Open** ruleset (Proofpoint) from rules.emergingthreats.net. It is
 not part of the image or the bundles; it is used under the ruleset's own
 terms, in the `LICENSE` file of the downloaded archive.
+
+## Trademarks
+
+"WireGuard" is a registered trademark of Jason A. Donenfeld. SJB-OS uses the
+WireGuard protocol (Debian's kernel module and wireguard-tools) for remote
+access and names it only to say so; it is not endorsed by the WireGuard
+project.

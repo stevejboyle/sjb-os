@@ -337,6 +337,18 @@ func (d *Daemon) collect() metrics.Snapshot {
 	if c := d.lldpNeighborCounts(); c != nil {
 		s.LLDP = &metrics.LLDP{Neighbors: c}
 	}
+	// The VPN: the last poll, published without d.mu.
+	if v := d.VPN(); v.Enabled {
+		mv := &metrics.VPN{Connected: v.Connected, Peers: []metrics.VPNDevice{}}
+		for _, p := range v.Peers {
+			md := metrics.VPNDevice{Name: p.Name, User: p.User, RxBytes: p.RxBytes, TxBytes: p.TxBytes}
+			if p.LastHandshake != nil {
+				md.LastHandshake = p.LastHandshake.Unix()
+			}
+			mv.Peers = append(mv.Peers, md)
+		}
+		s.VPN = mv
+	}
 
 	// Rules: on a failed read, the last known counters (stale), never
 	// zeros.

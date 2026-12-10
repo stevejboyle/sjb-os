@@ -92,11 +92,14 @@ type Payload struct {
 	// SNMPCredentials is the SNMP agent's credentials file (v3 users,
 	// v2c communities): secrets, so it travels with the accounts.
 	SNMPCredentials *string `json:"snmp_credentials,omitempty"`
+	// WireGuardKey is the VPN server's private key (base64), so a restore
+	// on a new appliance keeps every device's config working.
+	WireGuardKey *string `json:"wireguard_key,omitempty"`
 }
 
 // hasSecrets reports whether the payload holds accounts or other secrets.
 func (p Payload) hasSecrets() bool {
-	return p.Accounts != nil || p.APIKeys != nil || p.SNMPCredentials != nil
+	return p.Accounts != nil || p.APIKeys != nil || p.SNMPCredentials != nil || p.WireGuardKey != nil
 }
 
 type envelope struct {

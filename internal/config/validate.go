@@ -502,6 +502,7 @@ func (c *Config) Validate() error {
 	v.snmp(c)
 	v.bonds(c, ifaces)
 	v.lldp(c, ifaces)
+	v.wireguard(c)
 
 	return errors.Join(v.errs...)
 }

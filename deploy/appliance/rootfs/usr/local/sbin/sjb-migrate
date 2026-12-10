@@ -31,6 +31,9 @@ IPS_KEEP_VERSION=0.9.12-r02
 # First version with LLDP (lldpd, run only with ngfwd's /etc/lldpd.d/sjb-os.conf)
 # and bonds of extra NICs (nic3, nic4, ...), which ngfwd creates.
 LLDP_BOND_VERSION=0.9.20-r01
+# First version with remote access over WireGuard (the tunnel wg0, which
+# ngfwd creates and configures from /run/sjb-os/wg0.conf).
+WIREGUARD_VERSION=0.9.21-r01
 FAILLOCK="deny=5 unlock_time=900"
 log() { echo "sjb-migrate: $*"; }
 
@@ -353,6 +356,15 @@ undo() {
 		for m in $(ls /sys/class/net 2>/dev/null | grep -E '^nic[0-9]+$'); do
 			ip link set "$m" down 2>/dev/null || true
 		done
+	fi
+	# Before WireGuard: delete the tunnel and the config holding its key.
+	# The server key in /etc/ngfw/wireguard stays, for a later upgrade
+	# (older versions never read it); the rollback removes wireguard-tools.
+	if version_lt "$target" "$WIREGUARD_VERSION"; then
+		if ip link show wg0 >/dev/null 2>&1; then
+			ip link del wg0 2>/dev/null && log "WireGuard tunnel wg0 removed for $target"
+		fi
+		rm -f /run/sjb-os/wg0.conf
 	fi
 	# Before the swap file: turn it off and remove it (the rollback removes
 	# its unit and sysctl file), and put the kernel's default swappiness back.

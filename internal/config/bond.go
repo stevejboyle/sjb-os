@@ -97,7 +97,7 @@ func (c *Config) LLDPPorts() []string {
 	names := c.LLDP.Interfaces
 	if len(names) == 0 {
 		for _, in := range c.Interfaces {
-			if _, _, vlan := ParseVLAN(in.Name); vlan || in.Name == c.System.MgmtInterface {
+			if _, _, vlan := ParseVLAN(in.Name); vlan || in.Name == c.System.MgmtInterface || in.Name == WireGuardDevice {
 				continue
 			}
 			names = append(names, in.Name)
@@ -194,6 +194,9 @@ func (v *validator) lldp(c *Config, ifaces map[string]bool) {
 		}
 		if parent, _, vlan := ParseVLAN(n); vlan {
 			v.add("lldp.interfaces", "%q: LLDP runs on the link, not a VLAN; name %s instead", n, parent)
+		}
+		if n == WireGuardDevice {
+			v.add("lldp.interfaces", "%q is the WireGuard tunnel; LLDP runs on physical links", n)
 		}
 		seen[n] = true
 	}

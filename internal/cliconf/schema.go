@@ -216,6 +216,21 @@ var Kinds = []*Kind{
 		{Name: "mode", Field: "mode", Kind: vEnum, Enum: []string{"rx-and-tx", "rx-only", "tx-only"}, Help: "rx-and-tx (default): send and receive; rx-only: listen only; tx-only: send only"},
 		{Name: "interfaces", Field: "interfaces", Kind: vList, Refs: ifaces, Help: "where LLDP runs (a bond means its members); unset: inside, outside and every bond member, not mgmt"},
 	}},
+	{Name: "wireguard", Key: "wireguard", Singleton: true, Help: "WireGuard remote access: the tunnel wg0 (also set interface wg0 zone ... address ...); devices: wireguard-peer, or request vpn peer add", Attrs: []Attr{
+		{Name: "enabled", Field: "enabled", Kind: vEnum, Enum: []string{"on", "off"}, Help: "run the tunnel and open its port (off unless set on)"},
+		{Name: "listen-interface", Field: "listen_interface", Kind: vRef, Refs: ifaces, Help: "where clients connect from (unset: outside)"},
+		{Name: "port", Field: "port", Kind: vInt, Hint: "<1-65535>", Help: "UDP port (unset: 51820)"},
+		{Name: "endpoint", Field: "endpoint", Kind: vStr, Hint: "<host>[:<port>]", Help: "what client configs connect to: your public address or name, e.g. vpn.example.com"},
+		{Name: "networks", Field: "networks", Kind: vList, Refs: addrGrps, Hint: "<prefix>", Help: "split tunnel: networks clients reach through it (prefixes, addresses, static groups)"},
+		{Name: "full-tunnel", Field: "full_tunnel", Kind: vBool, Help: "send all client traffic through the firewall (yes or no; needs a masquerade rule from the VPN zone for the internet)"},
+		{Name: "dns", Field: "dns", Kind: vList, Hint: "<ip>", Help: "DNS servers written into client configs"},
+	}},
+	{Name: "wireguard-peer", Key: "wireguard_peers", Help: "devices that may connect to the tunnel, each an SJB-OS user's (request vpn peer add makes one with its keys)", Attrs: []Attr{
+		{Name: "user", Field: "user", Kind: vStr, Hint: "<user>", Help: "the SJB-OS user the device belongs to (show users)"},
+		{Name: "public-key", Field: "public_key", Kind: vStr, Hint: "<key>", Help: "the device's WireGuard public key (44 characters)"},
+		{Name: "address", Field: "address", Kind: vStr, Hint: "<ip>", Help: "the device's tunnel address, inside wg0's subnet"},
+		{Name: "disabled", Field: "disabled", Kind: vBool, Help: "keep the device out without deleting it (yes or no)"},
+	}},
 	{Name: "snmp-trap-receiver", Key: "snmp_trap_receivers", Help: "managers the SNMP agent sends traps to (link up/down, service down, IPS engine down, commit failed)", Attrs: []Attr{
 		{Name: "address", Field: "address", Kind: vStr, Hint: "<ip>", Help: "the receiver's IPv4 address (on the management network)"},
 		{Name: "port", Field: "port", Kind: vInt, Hint: "<1-65535>", Help: "UDP port (unset: 162)"},

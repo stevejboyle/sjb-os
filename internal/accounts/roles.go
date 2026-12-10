@@ -40,6 +40,7 @@ const (
 	DecryptionCA Area = "decryption-ca"
 	Certificates Area = "certificates"
 	Logging      Area = "logging"
+	VPN          Area = "vpn"
 	Tags         Area = "tags"
 	Monitoring   Area = "monitoring"
 	Revisions    Area = "revisions"
@@ -63,6 +64,7 @@ var Areas = []AreaInfo{
 	{Decryption, "Decryption", "decryption rules, profiles and exclusions; the learned list", false},
 	{DecryptionCA, "Decryption CA", "the decryption CA: generate or import", false},
 	{Certificates, "Management certificate", "the web UI and tag API certificate: import, or back to self-signed", false},
+	{VPN, "Remote access VPN", "WireGuard remote access: the tunnel's settings, users' devices (peers) and their keys; who is connected", false},
 	{Logging, "Log forwarding and SNMP", "syslog servers (a SIEM) the logs are forwarded to; the SNMP agent and its trap receivers", false},
 	{Tags, "Tags", "tag registrations (tag API key values: superusers only)", false},
 	{Monitoring, "Monitoring", "logs, statistics, applications, ARP, routing status, ping", true},
@@ -71,7 +73,7 @@ var Areas = []AreaInfo{
 }
 
 // ConfigAreas are the areas that cover parts of the firewall config.
-var ConfigAreas = []Area{Policy, Network, DHCP, IPS, Decryption, Logging, Upgrades}
+var ConfigAreas = []Area{Policy, Network, DHCP, IPS, Decryption, VPN, Logging, Upgrades}
 
 func knownArea(a Area) (AreaInfo, bool) {
 	for _, i := range Areas {
@@ -144,12 +146,12 @@ func BuiltinRoles() []Role {
 		return m
 	}
 	admin := all(View)
-	for _, a := range []Area{Policy, Network, DHCP, IPS, Decryption, Certificates, Logging, Tags, Revisions} {
+	for _, a := range []Area{Policy, Network, DHCP, IPS, Decryption, Certificates, VPN, Logging, Tags, Revisions} {
 		admin[a] = Change
 	}
 	return []Role{
 		{Name: RoleSuperuser, Description: "Everything, including users, roles, upgrades and the decryption CA", BuiltIn: true, Superuser: true, Perms: all(Change)},
-		{Name: RoleAdmin, Description: "Change and commit the config, roll back, tags, IPS updates, log forwarding, the management certificate; not users, roles, upgrades or the decryption CA", BuiltIn: true, Perms: admin},
+		{Name: RoleAdmin, Description: "Change and commit the config, roll back, tags, IPS updates, VPN peers, log forwarding, the management certificate; not users, roles, upgrades or the decryption CA", BuiltIn: true, Perms: admin},
 		{Name: RoleReadOnly, Description: "See everything except secrets; change nothing", BuiltIn: true, Perms: all(View)},
 	}
 }

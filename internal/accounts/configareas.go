@@ -37,6 +37,8 @@ var configFieldArea = map[string]Area{
 	"DecryptionRules":      Decryption,
 	"DecryptionProfiles":   Decryption,
 	"DecryptionExclusions": Decryption,
+	"WireGuard":            VPN,
+	"WireGuardPeers":       VPN,
 	"LogServers":           Logging,
 	"SNMP":                 Logging,
 	"SNMPTrapReceivers":    Logging,

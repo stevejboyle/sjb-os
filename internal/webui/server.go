@@ -33,6 +33,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/ospkg"
 	"github.com/stevejboyle/sjb-os/internal/snmp"
 	"github.com/stevejboyle/sjb-os/internal/upgrade"
+	"github.com/stevejboyle/sjb-os/internal/wireguard"
 )
 
 //go:embed static
@@ -394,6 +395,38 @@ func New(d *daemon.Daemon, o Options) http.Handler {
 	}))
 	mux.HandleFunc("GET /ui/api/lldp", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
 		reply(w, s.d.LLDP(), nil)
+	}))
+	mux.HandleFunc("GET /ui/api/vpn", s.auth(accounts.NeedView(accounts.VPN), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
+		reply(w, s.d.VPN(), nil)
+	}))
+	mux.HandleFunc("POST /ui/api/vpn/peers", s.auth(accounts.NeedChange(accounts.VPN), func(w http.ResponseWriter, r *http.Request, ss *session, _ string) {
+		var req daemon.VPNPeerRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		res, err := s.d.AddVPNPeerAs(ss.caller(), req)
+		if err != nil {
+			daemonFail(w, err)
+			return
+		}
+		// The QR code is drawn here, once, like the config: neither is kept.
+		qr, qerr := "", ""
+		if !res.OwnKey {
+			if svg, err := wireguard.QR(r.Context(), res.Config, wireguard.QRSVG); err != nil {
+				qerr = err.Error()
+			} else {
+				qr = svg
+			}
+		}
+		reply(w, map[string]any{"result": res, "qr_svg": qr, "qr_error": qerr}, nil)
+	}))
+	mux.HandleFunc("POST /ui/api/vpn/server/rekey", s.auth(accounts.NeedChange(accounts.VPN), func(w http.ResponseWriter, r *http.Request, ss *session, _ string) {
+		pub, err := s.d.RekeyVPNServerAs(ss.caller())
+		if err != nil {
+			daemonFail(w, err)
+			return
+		}
+		reply(w, map[string]string{"public_key": pub}, nil)
 	}))
 	mux.HandleFunc("GET /ui/api/nics", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
 		st := s.d.NICs()

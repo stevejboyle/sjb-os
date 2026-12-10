@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +12,9 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/accounts"
 	"github.com/stevejboyle/sjb-os/internal/backup"
 	"github.com/stevejboyle/sjb-os/internal/config"
+	"github.com/stevejboyle/sjb-os/internal/nicaddr"
 	"github.com/stevejboyle/sjb-os/internal/snmp"
+	"github.com/stevejboyle/sjb-os/internal/wireguard"
 )
 
 // SetVersion records the SJB-OS version (for backup headers and logs).
@@ -80,6 +84,14 @@ func (d *Daemon) ExportBackup(c accounts.Caller, withAccounts bool, passphrase s
 				return nil, err
 			}
 		}
+		if d.wg.keyDir != "" {
+			if k, err := wireguard.LoadServerKey(d.wg.keyDir); err == nil {
+				s := k.String()
+				pl.WireGuardKey = &s
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
 	}
 	data, err := backup.Seal(h, pl, passphrase)
 	if err != nil {
@@ -120,8 +132,10 @@ type RestoreResult struct {
 	Accounts *accounts.RestoreResult `json:"accounts,omitempty"`
 	APIKeys  *int                    `json:"api_keys,omitempty"` // keys restored
 	// SNMPCredentials is how many SNMP credentials were restored.
-	SNMPCredentials *int     `json:"snmp_credentials,omitempty"`
-	Warnings        []string `json:"warnings,omitempty"`
+	SNMPCredentials *int `json:"snmp_credentials,omitempty"`
+	// WireGuardKey: the VPN server key was restored.
+	WireGuardKey bool     `json:"wireguard_key,omitempty"`
+	Warnings     []string `json:"warnings,omitempty"`
 }
 
 // RestoreBackup restores a backup. The config only ever goes into the
@@ -163,6 +177,16 @@ func (d *Daemon) RestoreBackup(c accounts.Caller, req RestoreRequest) (*RestoreR
 			res.Warnings = append(res.Warnings, "the backup's SNMP credentials weren't restored: the SNMP agent isn't available here")
 		} else if snmpCreds, err = snmp.Parse([]byte(*pl.SNMPCredentials)); err != nil {
 			return nil, fmt.Errorf("%w: the backup's SNMP credentials: %v", ErrInvalid, err)
+		}
+	}
+	var wgKey *wireguard.Key
+	if req.Accounts && pl.WireGuardKey != nil {
+		if d.wg.keyDir == "" {
+			res.Warnings = append(res.Warnings, "the backup's VPN server key wasn't restored: WireGuard isn't available here")
+		} else if k, err := wireguard.ParseKey(*pl.WireGuardKey); err != nil {
+			return nil, fmt.Errorf("%w: the backup's VPN server key: %v", ErrInvalid, err)
+		} else {
+			wgKey = &k
 		}
 	}
 	if req.Config {
@@ -224,6 +248,21 @@ func (d *Daemon) RestoreBackup(c accounts.Caller, req RestoreRequest) (*RestoreR
 			n := len(keys)
 			res.APIKeys = &n
 			d.log.Info("tag API keys restored from a backup", "keys", n, "by", c.Author())
+		}
+		if wgKey != nil {
+			d.mu.Lock()
+			err := wireguard.SaveServerKey(d.wg.keyDir, *wgKey)
+			if err == nil {
+				for _, w := range d.syncNetLocked(nicaddr.Background) {
+					d.log.Warn(w)
+				}
+			}
+			d.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			res.WireGuardKey = true
+			d.log.Info("VPN server key restored from a backup", "by", c.Author())
 		}
 	}
 	return res, nil

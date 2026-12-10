@@ -411,6 +411,21 @@ func (d *Daemon) mgmtRoutes() []mgmtRoute {
 		{"DELETE /v1/api-keys/{name}", accounts.SuperuserOnly, func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
 			reply(w, map[string]bool{"deleted": true}, d.DeleteAPIKey(c, r.PathValue("name")))
 		}},
+		{"GET /v1/vpn", view(accounts.VPN), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
+			reply(w, d.VPN(), nil)
+		}},
+		{"POST /v1/vpn/peers", accounts.NeedChange(accounts.VPN), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
+			var req VPNPeerRequest
+			if !decode(w, r, &req) {
+				return
+			}
+			res, err := d.AddVPNPeerAs(c, req)
+			reply(w, res, err)
+		}},
+		{"POST /v1/vpn/server/rekey", accounts.NeedChange(accounts.VPN), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
+			pub, err := d.RekeyVPNServerAs(c)
+			reply(w, map[string]string{"public_key": pub}, err)
+		}},
 		{"GET /v1/snmp", view(accounts.Logging), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
 			reply(w, d.SNMP(), nil)
 		}},

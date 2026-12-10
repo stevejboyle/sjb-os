@@ -23,6 +23,11 @@ type Config struct {
 	Bonds []Bond `yaml:"bonds,omitempty" json:"bonds"`
 	// LLDP announces the appliance to, and lists, its link neighbours.
 	LLDP LLDP `yaml:"lldp,omitempty" json:"lldp"`
+	// WireGuard is remote access: users' devices connect to the tunnel wg0.
+	WireGuard WireGuard `yaml:"wireguard,omitempty" json:"wireguard"`
+	// WireGuardPeers are the devices (each an SJB-OS user's) allowed to
+	// connect to wg0.
+	WireGuardPeers []WireGuardPeer `yaml:"wireguard_peers,omitempty" json:"wireguard_peers"`
 
 	// Dynamic routing (FRR).
 	Routing        []Routing       `yaml:"routing,omitempty" json:"routing"`

@@ -73,6 +73,7 @@ var showWhat = []Candidate{
 	{"revision", "the config of one revision"},
 	{"tags", "tag registrations"},
 	{"interfaces", "interface addresses, bonds and their members"},
+	{"vpn", "remote access VPN (WireGuard): the tunnel, or users' devices (show vpn peers)"},
 	{"lldp", "LLDP: state, or the neighbours it has heard (show lldp neighbors)"},
 	{"arp", "ARP table (IPv4 neighbours)"},
 	{"routes", "static routes and routing tables"},
@@ -166,12 +167,24 @@ func OperationalCandidates(words []string) []Candidate {
 		return []Candidate{{"<N>", "how many entries (default 50)"}, {"<text>", "only entries containing this"}, {"columns", "choose the columns: columns decision,server_name,src"}, {"where", "filter: where decision = learned and src = 10.10.1.50"}}
 	case words[0] == "show" && len(words) == 2 && words[1] == "decryption":
 		return []Candidate{{"ca", "the CA's certificate, to install on clients"}, {"learned", "servers passed through because clients rejected the firewall's certificate"}}
+	case words[0] == "show" && len(words) == 2 && words[1] == "vpn":
+		return []Candidate{{"peers", "users' devices: connected or idle, last handshake, traffic"}}
+	case words[0] == "request" && len(words) == 2 && words[1] == "vpn":
+		return []Candidate{{"peer", "add a user's device, or give it a new key pair"}, {"server", "replace the tunnel's key"}}
+	case words[0] == "request" && len(words) == 3 && words[1] == "vpn" && words[2] == "peer":
+		return []Candidate{{"add", "add NAME user USER [address IP] [public-key KEY]: prints the device's config once"}, {"rekey", "rekey NAME: a new key pair and config"}}
+	case words[0] == "request" && len(words) == 3 && words[1] == "vpn" && words[2] == "server":
+		return []Candidate{{"rekey", "a new server key (every device needs a new config)"}}
+	case words[0] == "request" && len(words) == 4 && words[1] == "vpn" && words[2] == "peer":
+		return []Candidate{{"<name>", "device name, e.g. alice-laptop"}}
+	case words[0] == "request" && len(words) >= 5 && words[1] == "vpn" && words[3] == "add" && len(words)%2 == 1:
+		return []Candidate{{"user", "the SJB-OS user it belongs to (required)"}, {"address", "its tunnel address (unset: the next free one)"}, {"public-key", "the device's own public key (it keeps its private key)"}}
 	case words[0] == "show" && len(words) == 2 && words[1] == "lldp":
 		return []Candidate{{"neighbors", "what LLDP has heard on each interface"}}
 	case words[0] == "show" && len(words) == 2 && words[1] == "statistics":
 		return []Candidate{{"1h", "the last hour (default)"}, {"24h", "the last day"}, {"7d", "the last week"}}
 	case words[0] == "request" && len(words) == 1:
-		return []Candidate{{"ips", "the IPS"}, {"decryption", "TLS decryption"}, {"management-certificate", "the web UI and tag API certificate"}, {"user", "add, change or delete users (superusers)"}, {"role", "add, change or delete custom roles (superusers)"}, {"snmp", "SNMP credentials (superusers)"}, {"api-key", "add or delete API keys (superusers)"}, {"system", "reboot the appliance; check for and install SJB-OS updates"}}
+		return []Candidate{{"ips", "the IPS"}, {"decryption", "TLS decryption"}, {"management-certificate", "the web UI and tag API certificate"}, {"user", "add, change or delete users (superusers)"}, {"role", "add, change or delete custom roles (superusers)"}, {"snmp", "SNMP credentials (superusers)"}, {"vpn", "remote access VPN devices and keys"}, {"api-key", "add or delete API keys (superusers)"}, {"system", "reboot the appliance; check for and install SJB-OS updates"}}
 	case words[0] == "request" && len(words) == 2 && words[1] == "system":
 		return []Candidate{{"reboot", "restart the appliance (traffic stops for about a minute)"}, {"upgrade", "check the update server, or install a downloaded release"}, {"disk", "grow the root filesystem into an enlarged disk"}}
 	case words[0] == "request" && len(words) == 3 && words[1] == "system" && words[2] == "disk":

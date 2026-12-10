@@ -5,18 +5,23 @@
 // inside.20). Of the physical NICs it touches only the extra ones (nic3,
 // nic4, ...): bond members are enslaved and brought up, and every other
 // extra NIC is kept down, so no unconfigured, unfiltered link is ever up.
-// mgmt, inside and outside are never touched.
+// mgmt, inside and outside are never touched. It also owns the WireGuard
+// tunnel wg0 (kind wireguard), configured with `wg syncconf`.
 package netdev
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/stevejboyle/sjb-os/internal/nicnames"
 )
@@ -51,12 +56,23 @@ type NIC struct {
 	Addr string `json:"address,omitempty"` // CIDR, or "" (a trunk has none)
 }
 
+// WireGuard is the wanted remote-access tunnel.
+type WireGuard struct {
+	Name string // wg0
+	Addr string // the firewall's tunnel address, CIDR
+	// Conf is the config `wg syncconf` loads (private key, port, peers).
+	// It holds the private key: never log it.
+	Conf string
+}
+
 // Want is everything ngfwd should have in place.
 type Want struct {
 	VRFs  []VRF
 	Bonds []Bond
 	NICs  []NIC
 	VLANs []VLAN
+	// WireGuard is nil when the tunnel is off: any wg0 is then deleted.
+	WireGuard *WireGuard
 }
 
 // State reports one wanted device.
@@ -90,6 +106,9 @@ func (Noop) Sync(w Want) ([]State, error) {
 	for _, v := range w.VLANs {
 		out = append(out, State{Name: v.Name, Kind: "vlan", Error: "devices are not managed on this system"})
 	}
+	if w.WireGuard != nil {
+		out = append(out, State{Name: w.WireGuard.Name, Kind: "wireguard", Error: "devices are not managed on this system"})
+	}
 	return out, nil
 }
 
@@ -100,6 +119,49 @@ type Exec struct {
 	// SysNet is the sysfs network directory (default /sys/class/net). A
 	// bond's primary can only be cleared there: ip needs a member's name.
 	SysNet string
+	// WG is the wg binary (default wg); RunWG replaces it in tests.
+	WG    string
+	RunWG func(args ...string) ([]byte, error)
+	// WGConf is where the tunnel's config is written for wg syncconf
+	// (default /run/sjb-os/wg0.conf, mode 0600).
+	WGConf string
+}
+
+func (e Exec) wgConf() string {
+	if e.WGConf != "" {
+		return e.WGConf
+	}
+	return "/run/sjb-os/wg0.conf"
+}
+
+func (e Exec) wg(args ...string) ([]byte, error) {
+	var out []byte
+	var err error
+	if e.RunWG != nil {
+		out, err = e.RunWG(args...)
+	} else {
+		path := e.WG
+		if path == "" {
+			path = "wg"
+		}
+		// Bounded: the poll and every resync wait for it.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		out, err = exec.CommandContext(ctx, path, args...).CombinedOutput()
+	}
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+			return out, fmt.Errorf("wireguard-tools isn't installed yet (an upgrade installs it in the background)")
+		}
+		return out, fmt.Errorf("wg %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+// WGDump runs `wg show <dev> dump` (peer state for status and tags).
+func (e Exec) WGDump(dev string) (string, error) {
+	out, err := e.wg("show", dev, "dump")
+	return string(out), err
 }
 
 func (e Exec) sysNet() string {
@@ -175,6 +237,8 @@ func (l link) owned() bool {
 		return strings.Contains(l.Name, ".")
 	case "bond":
 		return true // the appliance has no bonds but ngfwd's
+	case "wireguard":
+		return true // likewise wg0
 	}
 	return false
 }
@@ -232,7 +296,7 @@ func (e Exec) Sync(w Want) ([]State, error) {
 	// way only re-creating fixes (VRF table, VLAN id or parent, bond mode).
 	// VLANs first: they may sit on a bond or be enslaved to a VRF being
 	// removed. Deleting a bond releases its members.
-	for _, kind := range []string{"vlan", "bond", "vrf"} {
+	for _, kind := range []string{"wireguard", "vlan", "bond", "vrf"} {
 		for _, l := range links {
 			if l.LinkInfo.Kind != kind || !l.owned() {
 				continue
@@ -248,6 +312,8 @@ func (e Exec) Sync(w Want) ([]State, error) {
 			case "bond":
 				b, ok := wantBond[l.Name]
 				keep = ok && b.Mode == l.LinkInfo.Data.Mode
+			case "wireguard":
+				keep = w.WireGuard != nil && w.WireGuard.Name == l.Name
 			}
 			if !keep {
 				if _, err := e.run("link", "del", l.Name); err != nil {
@@ -346,7 +412,69 @@ func (e Exec) Sync(w Want) ([]State, error) {
 		st.OK = err == nil
 		states = append(states, st)
 	}
+	if w.WireGuard == nil {
+		// The tunnel's config holds its private key: none left behind.
+		if err := os.Remove(e.wgConf()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return states, err
+		}
+	}
+	if wg := w.WireGuard; wg != nil {
+		st := State{Name: wg.Name, Kind: "wireguard"}
+		err := e.wireguard(*wg, have)
+		if err != nil {
+			st.Error = err.Error()
+		}
+		st.OK = err == nil
+		states = append(states, st)
+	}
 	return states, nil
+}
+
+// wireguard creates the tunnel if needed, loads its config with
+// `wg syncconf` (which changes only what differs, so connected peers keep
+// their sessions), and gives it its address. The config file is rewritten
+// only when it changed.
+func (e Exec) wireguard(w WireGuard, have map[string]link) error {
+	l, ok := have[w.Name]
+	if !ok {
+		if _, err := e.run("link", "add", w.Name, "type", "wireguard"); err != nil {
+			return err
+		}
+	}
+	path := e.wgConf()
+	if cur, err := os.ReadFile(path); err != nil || string(cur) != w.Conf {
+		if err := writePrivate(path, []byte(w.Conf)); err != nil {
+			return fmt.Errorf("writing the tunnel's config: %w", err)
+		}
+	}
+	if _, err := e.wg("syncconf", w.Name, path); err != nil {
+		return err
+	}
+	return e.addrUp(w.Name, w.Addr, l, ok)
+}
+
+// writePrivate writes a file only root can read, atomically.
+func writePrivate(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func (e Exec) vrf(v VRF, have map[string]link) error {

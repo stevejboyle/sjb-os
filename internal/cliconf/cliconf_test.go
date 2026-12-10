@@ -427,3 +427,32 @@ func firstZone(t *testing.T, m *Model) string {
 	}
 	return c.Zones[0].Name
 }
+
+func TestWireGuardInConfigureMode(t *testing.T) {
+	m := lab(t)
+	run(t, m,
+		"set zone vpn",
+		"set interface wg0 zone vpn address 10.99.0.1/24",
+		"set address inside-net cidr 10.10.1.0/24",
+		"set wireguard enabled on listen-interface veth-inet endpoint vpn.example.com:4500 networks [ inside-net 192.168.50.0/24 ] dns [ 10.10.1.53 ]",
+		"set wireguard-peer alice-laptop user alice public-key HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw= address 10.99.0.10",
+	)
+	valid(t, m)
+	c, _ := m.Config()
+	if !c.WireGuard.On() || c.WireGuard.EndpointOf() != "vpn.example.com:4500" || len(c.WireGuard.Networks) != 2 || len(c.WireGuardPeers) != 1 {
+		t.Fatalf("wireguard: %+v peers %+v", c.WireGuard, c.WireGuardPeers)
+	}
+	run(t, m, "set wireguard full-tunnel yes", "set wireguard-peer alice-laptop disabled yes")
+	c, _ = m.Config()
+	if !c.WireGuard.FullTunnel || !c.WireGuardPeers[0].Disabled {
+		t.Fatalf("full tunnel / disabled: %+v %+v", c.WireGuard, c.WireGuardPeers)
+	}
+	run(t, m, "delete wireguard-peer alice-laptop")
+	c, _ = m.Config()
+	if len(c.WireGuardPeers) != 0 {
+		t.Fatalf("peer not deleted: %+v", c.WireGuardPeers)
+	}
+	if got := words(Filter(ConfigCandidates(m, []string{"set", "wireguard", "listen-interface"}), "")); !strings.Contains(got, "veth-inet") {
+		t.Fatalf("listen-interface completion: %q", got)
+	}
+}

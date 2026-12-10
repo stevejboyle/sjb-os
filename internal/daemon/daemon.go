@@ -80,6 +80,7 @@ type Daemon struct {
 	nicStates   []nicaddr.State
 	netdev      netdev.Syncer
 	wantNet     netdev.Want
+	wantWG      *config.Config // the running config, for wg0 (wireguard.go)
 	netStates   []netdev.State
 	sysRoot     string // sysfs ("" = /sys)
 	router      routes.Syncer
@@ -136,6 +137,7 @@ type Daemon struct {
 	metrics     metricsState             // monitoring (metrics.go)
 	snmp        snmpState                // the SNMP agent (snmp.go)
 	lldp        lldpState                // LLDP through lldpd (lldp.go)
+	wg          wgState                  // WireGuard remote access (wireguard.go)
 }
 
 type pending struct {
@@ -327,7 +329,11 @@ func (d *Daemon) syncNetLocked(mode nicaddr.Mode) []string {
 		}
 		d.nicStates = ns
 	}
-	states, err := d.netdev.Sync(d.wantNet)
+	want := d.wantNet
+	var wgWarn []string
+	want.WireGuard, wgWarn = d.wireguardWantLocked()
+	warn = append(warn, wgWarn...)
+	states, err := d.netdev.Sync(want)
 	if err != nil {
 		return append(warn, fmt.Sprintf("VRFs, bonds and VLANs not synced: %v (ngfwd keeps trying)", err))
 	}
@@ -623,6 +629,7 @@ func (d *Daemon) Start() error {
 	d.wantHost = strings.TrimSpace(cfg.System.Hostname)
 	d.wantNTP = slices.Clone(cfg.System.NTPServers)
 	d.wantNet = wantedNet(cfg)
+	d.wantWG = cfg
 	d.wantRoutes = wantedRoutes(cfg)
 	d.wantNATIPs = wantedNATIPs(cfg)
 	d.wantFRR = frr.Compile(cfg)
@@ -865,6 +872,9 @@ func (d *Daemon) commitLocked(data []byte, author, message string, confirm time.
 	if err := d.checkSNMP(cfg); err != nil {
 		return nil, err
 	}
+	if err := d.checkWireGuard(cfg, author); err != nil {
+		return nil, err
+	}
 	if err := d.nft.Check(res.Ruleset); err != nil {
 		return nil, fmt.Errorf("ruleset check failed, nothing applied: %w", err)
 	}
@@ -948,6 +958,7 @@ func (d *Daemon) commitLocked(data []byte, author, message string, confirm time.
 	d.wantHost = strings.TrimSpace(cfg.System.Hostname)
 	d.wantNTP = slices.Clone(cfg.System.NTPServers)
 	d.wantNet = wantedNet(cfg)
+	d.wantWG = cfg
 	d.wantRoutes = wantedRoutes(cfg)
 	d.wantNATIPs = wantedNATIPs(cfg)
 	d.wantFRR = frrRes
@@ -1135,6 +1146,7 @@ func (d *Daemon) rollbackToNothingLocked() error {
 	d.ifaddrSets, d.ifaddrFilled = res.IfAddrSets, nil
 	d.wantNICs = nil
 	d.wantNet = netdev.Want{}
+	d.wantWG = nil
 	d.wantRoutes = nil
 	d.wantNATIPs = nil
 	d.wantFRR = frr.Compile(empty)
@@ -1167,6 +1179,13 @@ func (d *Daemon) Rollback(n int, author string) (*CommitResult, error) {
 // RegisterTags adds ip to each tag, and to the matching nft sets at once.
 // ttl 0 means no expiry.
 func (d *Daemon) RegisterTags(ip netip.Addr, tagList []string, ttl time.Duration) error {
+	return d.registerTags(ip, tagList, ttl, true)
+}
+
+// registerTags is RegisterTags; recheck false only refreshes a
+// registration's timeout (the host's tags are unchanged), so its sessions
+// keep their verdicts.
+func (d *Daemon) registerTags(ip netip.Addr, tagList []string, ttl time.Duration, recheck bool) error {
 	for _, t := range tagList {
 		if err := tags.Validate(ip, t); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -1198,6 +1217,9 @@ func (d *Daemon) RegisterTags(ip netip.Addr, tagList []string, ttl time.Duration
 	}
 	if err := d.nft.Apply(b.String()); err != nil {
 		return fmt.Errorf("registered but not applied: %w", err)
+	}
+	if !recheck {
+		return nil
 	}
 	// Recheck the host's existing sessions under its new tags.
 	if err := d.ct.RecheckIP(ip); err != nil {

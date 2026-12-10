@@ -50,6 +50,10 @@ const shellHelp = `SJB-OS commands:
   show tags [TAG]             tag registrations
   show interfaces             interface addresses; bonds with their members
                               (active, backup, link state)
+  show vpn                    remote access VPN (WireGuard): the tunnel, its
+                              port, endpoint and public key
+  show vpn peers              users' devices: connected or idle, from where,
+                              last handshake, traffic
   show lldp                   LLDP: state, mode, the interfaces it runs on
   show lldp neighbors         what LLDP has heard: neighbour, port, management
                               address, chassis ID
@@ -183,6 +187,14 @@ const shellHelp = `SJB-OS commands:
                               candidate (commit it as usual); accounts
                               restores users, roles and API keys at once
                               (superusers)
+  request vpn peer add NAME user USER [address IP] [public-key KEY]
+                              add a user's device to the VPN: prints its
+                              config and a QR code, once (with public-key,
+                              the device keeps its own private key)
+  request vpn peer rekey NAME a new key pair for a device (the old one stops
+                              working at the commit)
+  request vpn server rekey    replace the tunnel's key (every device needs
+                              a new config)
   request user add NAME role ROLE
                               add a user (asks for the password); roles:
                               superuser, admin, read-only or a custom one
@@ -538,6 +550,9 @@ func runShellLine(line string, in io.Reader) error {
 		if len(rest) > 0 && rest[0] == "snmp" {
 			return requestSNMP(rest[1:], in)
 		}
+		if len(rest) > 0 && rest[0] == "vpn" {
+			return requestVPN(rest[1:], in)
+		}
 		if len(rest) > 0 && rest[0] == "api-key" {
 			return requestAPIKey(rest[1:])
 		}
@@ -564,7 +579,7 @@ func runShellLine(line string, in io.Reader) error {
 		case "decryption learned clear":
 			return requestDecryptionLearnedClear()
 		}
-		return fmt.Errorf("request ips update | geoip update | system reboot | system disk grow | system upgrade check|install | decryption ca generate | decryption ca import | decryption learned clear | management-certificate import|self-signed | log-forwarding test NAME | snmp credential ... | api-key add|delete ... | backup ... | user ... | role ...")
+		return fmt.Errorf("request ips update | geoip update | system reboot | system disk grow | system upgrade check|install | decryption ca generate | decryption ca import | decryption learned clear | management-certificate import|self-signed | log-forwarding test NAME | snmp credential ... | vpn peer add|rekey ... | vpn server rekey | api-key add|delete ... | backup ... | user ... | role ...")
 	case "ping":
 		return pingCmd(rest)
 	case "passwd":
@@ -618,6 +633,10 @@ func showCmd(args []string) error {
 		return showLogForwarding()
 	case what == "snmp" && len(rest) == 0:
 		return showSNMP()
+	case what == "vpn" && len(rest) == 0:
+		return showVPN(false)
+	case what == "vpn" && len(rest) == 1 && rest[0] == "peers":
+		return showVPN(true)
 	case what == "lldp" && len(rest) == 0:
 		return showLLDP(false)
 	case what == "lldp" && len(rest) == 1 && (rest[0] == "neighbors" || rest[0] == "neighbours"):

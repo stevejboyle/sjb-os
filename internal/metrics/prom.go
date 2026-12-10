@@ -218,6 +218,24 @@ func WritePrometheus(out io.Writer, s Snapshot) error {
 		}
 	}
 
+	if s.VPN != nil {
+		p.one("sjbos_vpn_peers_connected", "gauge", "Remote access VPN devices with a handshake in the last 3 minutes.", float64(s.VPN.Connected))
+		if len(s.VPN.Peers) > 0 {
+			p.family("sjbos_vpn_peer_rx_bytes", "counter", "Bytes received from the VPN device since the tunnel was set up.")
+			for _, d := range s.VPN.Peers {
+				p.sample("sjbos_vpn_peer_rx_bytes", float64(d.RxBytes), "peer", d.Name, "user", d.User)
+			}
+			p.family("sjbos_vpn_peer_tx_bytes", "counter", "Bytes sent to the VPN device since the tunnel was set up.")
+			for _, d := range s.VPN.Peers {
+				p.sample("sjbos_vpn_peer_tx_bytes", float64(d.TxBytes), "peer", d.Name, "user", d.User)
+			}
+			p.family("sjbos_vpn_peer_last_handshake_seconds", "gauge", "Unix time of the VPN device's latest handshake (0: never).")
+			for _, d := range s.VPN.Peers {
+				p.sample("sjbos_vpn_peer_last_handshake_seconds", float64(d.LastHandshake), "peer", d.Name, "user", d.User)
+			}
+		}
+	}
+
 	p.one("sjbos_sessions", "gauge", "Tracked connections.", float64(s.Sessions.Count))
 	p.one("sjbos_sessions_max", "gauge", "Connection tracking limit.", float64(s.Sessions.Max))
 

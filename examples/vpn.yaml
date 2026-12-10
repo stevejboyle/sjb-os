@@ -1,0 +1,81 @@
+# WireGuard remote access: users' devices connect on outside (UDP 51820)
+# and reach the inside network through the tunnel wg0, in zone vpn.
+# Devices are added with `request vpn peer add NAME user USER`, which makes
+# their keys and prints a config (and QR code) to import, once.
+system:
+  hostname: sjb-fw
+  mgmt_interface: mgmt
+
+zones:
+  - name: trust
+  - name: untrust
+  - name: vpn
+
+interfaces:
+  - name: mgmt
+  - name: inside
+    zone: trust
+    address: 10.10.1.1/24
+  - name: outside
+    zone: untrust
+    address: 203.0.113.2/24
+  - name: wg0
+    zone: vpn
+    address: 10.99.0.1/24
+
+addresses:
+  - name: inside-net
+    cidr: 10.10.1.0/24
+  - name: files
+    cidr: 10.10.1.20
+  - name: payroll
+    cidr: 10.10.1.30
+
+address_groups:
+  # Every connected device (tag vpn), and one user's devices
+  # (vpn-user.<user>), registered while they are connected.
+  - name: vpn-clients
+    tag: vpn
+  - name: vpn-alice
+    tag: vpn-user.alice
+
+services:
+  - name: smb
+    protocol: tcp
+    ports: "445"
+  - name: web
+    protocol: tcp
+    ports: "443"
+
+wireguard:
+  enabled: "on"
+  endpoint: vpn.example.com
+  networks: [inside-net]
+  dns: [10.10.1.53]
+
+wireguard_peers:
+  - name: alice-laptop
+    user: alice
+    public_key: HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=
+    address: 10.99.0.10
+  - name: bob-phone
+    user: bob
+    public_key: xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+    address: 10.99.0.11
+
+rules:
+  - name: vpn-payroll
+    from: [vpn]
+    to: [trust]
+    source: [vpn-alice]
+    destination: [payroll]
+    service: [web]
+    action: allow
+    log: true
+  - name: vpn-files
+    from: [vpn]
+    to: [trust]
+    source: [vpn-clients]
+    destination: [files]
+    service: [smb]
+    action: allow

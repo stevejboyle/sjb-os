@@ -51,6 +51,7 @@ import (
 	"github.com/stevejboyle/sjb-os/internal/timesync"
 	"github.com/stevejboyle/sjb-os/internal/upgrade"
 	"github.com/stevejboyle/sjb-os/internal/webui"
+	"github.com/stevejboyle/sjb-os/internal/wireguard"
 )
 
 func main() {
@@ -77,6 +78,8 @@ func main() {
 	flag.StringVar(&snmpdPath, "snmpd", "/usr/sbin/snmpd", "path to snmpd, the SNMP agent (empty: don't manage SNMP, for development)")
 	flag.StringVar(&snmpCreds, "snmp-credentials", snmp.CredentialsPath, "SNMP credentials file (v3 users, v2c communities)")
 	flag.StringVar(&lldpdPath, "lldpd", "/usr/sbin/lldpd", "path to lldpd, for LLDP (empty: don't manage LLDP, for development)")
+	flag.StringVar(&wgDir, "wireguard-dir", wireguard.KeyDir, "WireGuard server key directory (empty: no remote access VPN, for development)")
+	flag.StringVar(&wgPath, "wg", "/usr/bin/wg", "path to wg (wireguard-tools), for the remote access VPN")
 	flag.StringVar(&nicLinkDir, "nic-link-dir", "", "name extra NICs nic3, nic4, ... at start, keeping each name with a .link file in this directory (the appliance passes /etc/systemd/network; empty: leave NIC names alone)")
 	flag.StringVar(&ipPath, "ip", "ip", "path to the ip binary for static routes (empty: don't manage routes, for development)")
 	flag.StringVar(&timesyncdDir, "timesyncd-dir", "", "apply system.ntp_servers as a systemd-timesyncd drop-in in this directory, and require a synchronized clock for online update checks (the appliance passes /etc/systemd/timesyncd.conf.d; empty: leave time alone)")
@@ -129,9 +132,13 @@ func run(log *slog.Logger, stateDir, socket, apiListen, apiKeys, tlsCert, tlsKey
 	d := daemon.New(st, reg, nft.Exec{Path: nftPath}, conntrack.Exec{Path: ctPath}, log)
 	if ipPath != "" {
 		d.SetRouter(routes.Exec{Path: ipPath, RestoreDefault: restoreDeploymentDefault})
-		d.SetNetdev(netdev.Exec{Path: ipPath})
+		d.SetNetdev(netdev.Exec{Path: ipPath, WG: wgPath})
 		d.SetNATIPs(natips.Exec{Path: ipPath})
 		d.SetNICs(&nicaddr.Networkd{Dir: "/etc/systemd/network", NICs: []string{"inside", "outside"}, HasAddr: nicaddr.IPHasAddr(ipPath)})
+	}
+	if wgDir != "" {
+		d.SetWireGuard(wgDir, netdev.Exec{WG: wgPath}.WGDump)
+		go d.RunWireGuardPoll(context.Background())
 	}
 	if hostnameDir != "" {
 		d.SetHostname(&sysname.Host{Etc: hostnameDir, Get: os.Hostname, Set: setHostname})
@@ -467,6 +474,9 @@ var snmpdPath, snmpCreds string
 
 // lldpdPath is lldpd (set by -lldpd).
 var lldpdPath string
+
+// wgDir holds the WireGuard server key ("": no VPN); wgPath is wg.
+var wgDir, wgPath string
 
 // ipsDir holds the IPS signatures; empty: no IPS (development).
 var ipsDir string

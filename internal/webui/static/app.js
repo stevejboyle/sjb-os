@@ -18,12 +18,13 @@ const areaOfKey = {
   zones: "policy", addresses: "policy", address_groups: "policy", services: "policy", rules: "policy", application_groups: "policy", nat: "policy",
   interfaces: "network", bonds: "network", lldp: "network", routes: "network", vrfs: "network", routing: "network", bgp_neighbors: "network", ospf_interfaces: "network", prefix_lists: "network",
   dhcp_servers: "dhcp", dhcp_reservations: "dhcp", ips_profiles: "ips", ips_exceptions: "ips", decryption_rules: "decryption", decryption_profiles: "decryption", decryption_exclusions: "decryption",
+  wireguard: "vpn", wireguard_peers: "vpn",
   log_servers: "logging", snmp: "logging", snmp_trap_receivers: "logging",
 };
 // Pages by what they need to be seen.
 const pageNeeds = {
   policy: () => can("policy"), nat: () => can("policy"), objects: () => can("policy"), network: () => can("network"), routing: () => can("network"),
-  dhcp: () => can("dhcp"), apps: () => can("monitoring"), ips: () => can("ips"), decryption: () => can("decryption"), tags: () => can("tags"),
+  dhcp: () => can("dhcp"), vpn: () => can("vpn"), apps: () => can("monitoring"), ips: () => can("ips"), decryption: () => can("decryption"), tags: () => can("tags"),
   revisions: () => can("revisions"), logs: () => can("monitoring"), logforwarding: () => can("logging"), monitoring: () => can("logging") || isSuper(), backup: () => !!(state.me && state.me.config_view), certificate: () => can("certificates"), users: isSuper, roles: isSuper,
 };
 function applyNav() {
@@ -194,7 +195,7 @@ async function refresh() {
 function normalise(c) {
   c = c || {};
   c.system = c.system || { hostname: "", mgmt_interface: "" };
-  for (const k of ["zones", "interfaces", "bonds", "addresses", "address_groups", "services", "rules", "nat", "routes", "vrfs", "routing", "bgp_neighbors", "ospf_interfaces", "prefix_lists", "dhcp_servers", "dhcp_reservations", "application_groups", "ips_profiles", "ips_exceptions", "decryption_rules", "decryption_profiles", "decryption_exclusions", "log_servers", "snmp_trap_receivers"]) c[k] = c[k] || [];
+  for (const k of ["zones", "interfaces", "bonds", "addresses", "address_groups", "services", "rules", "nat", "routes", "vrfs", "routing", "bgp_neighbors", "ospf_interfaces", "prefix_lists", "dhcp_servers", "dhcp_reservations", "application_groups", "ips_profiles", "ips_exceptions", "decryption_rules", "decryption_profiles", "decryption_exclusions", "wireguard_peers", "log_servers", "snmp_trap_receivers"]) c[k] = c[k] || [];
   c.system.ips_disabled_signatures = c.system.ips_disabled_signatures || [];
   c.lldp = c.lldp || {};
   return c;
@@ -2105,6 +2106,122 @@ async function pageLogForwarding() {
     h("p", { class: "muted small" }, "Each server has a queue of 10,000 messages; when it is full (the server is down for long), the oldest are dropped and counted. Forwarding starts from the moment a server is first committed; ngfwd resumes where it left off after a restart."));
 }
 
+// ---- remote access VPN (WireGuard) ---------------------------------------------
+async function pageVPN() {
+  const st = await api("GET", "vpn").catch(() => ({ enabled: false, peers: [] }));
+  const ro = !can("vpn", "change");
+  const wg = state.cand.wireguard || {};
+  const cand = state.cand.wireguard_peers || [];
+  const live = Object.fromEntries((st.peers || []).map((p) => [p.name, p]));
+  const ifaces = state.cand.interfaces.map((i) => i.name).filter((n) => n !== state.cand.system.mgmt_interface && n !== "wg0");
+  const hasWG0 = state.cand.interfaces.some((i) => i.name === "wg0");
+
+  // Status.
+  const tunnel = !st.enabled ? h("span", { class: "muted" }, "off")
+    : st.tunnel === "up" ? h("span", { class: "action-allow" }, "up") : st.tunnel === "starting" ? h("span", { class: "muted" }, "starting") : h("span", { class: "action-deny" }, "down");
+  const rekeyServer = () => confirmDialog("Replace the server key?", "Every device's config stops working at once and must be issued again (Rekey on each device).", async () => {
+    const r = await api("POST", "vpn/server/rekey");
+    toast("New server public key: " + r.public_key);
+    route();
+  }, "Replace key");
+  const status = h("section", { class: "panel" },
+    h("div", { class: "page-head" }, h("h2", {}, "Tunnel"), h("span", { class: "spacer" }), tunnel),
+    st.error ? h("p", { class: "action-deny small" }, st.error) : null,
+    st.enabled ? h("table", { class: "kv" }, h("tbody", {}, [
+      ["Listens on", `${st.listen_interface} udp ${st.port}`],
+      ["Endpoint", st.endpoint],
+      ["Tunnel address", `wg0 ${st.address}`],
+      ["Public key", st.public_key || "made at the first commit"],
+      ["Devices", `${(st.peers || []).length}, ${st.connected} connected`],
+    ].map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", { class: "mono" }, v)))))
+      : h("p", { class: "muted small" }, "Off. Add a zone (say vpn), add interface wg0 in it with the tunnel's address (say 10.99.0.1/24) on the Interfaces page, fill in the settings below, then commit."),
+    st.enabled && !ro ? h("div", { class: "row" }, h("button", { class: "link danger", onclick: rekeyServer }, "Replace server key")) : null);
+
+  // Settings (in the candidate).
+  const f = {
+    enabled: selectField("Remote access", wg.enabled === "on" ? "on" : "", [{ value: "", label: "Off" }, { value: "on", label: "On" }]),
+    listen: selectField("Clients connect on", wg.listen_interface || "", [{ value: "", label: "outside (default)" }, ...ifaces.filter((n) => n !== "outside")]),
+    port: textField("UDP port", wg.port ? String(wg.port) : "", { placeholder: "51820" }),
+    endpoint: textField("Endpoint", wg.endpoint, { placeholder: "vpn.example.com", hint: "The public address or name clients connect to (add :port if it differs)" }),
+    networks: listField("Networks reached through the tunnel", wg.networks, "10.10.1.0/24, inside-net"),
+    full: selectField("Tunnel", wg.full_tunnel ? "full" : "", [{ value: "", label: "Split: only those networks" }, { value: "full", label: "Full: all traffic (needs a masquerade NAT entry from the VPN zone)" }]),
+    dns: listField("DNS servers for clients", wg.dns, "10.10.1.53"),
+  };
+  const save = h("button", { class: "primary", disabled: ro, onclick: async () => {
+    const cfg = clone(state.cand);
+    cfg.wireguard = { enabled: f.enabled.get(), listen_interface: f.listen.get(), port: parseInt(f.port.get(), 10) || 0, endpoint: f.endpoint.get(),
+      networks: f.networks.get(), full_tunnel: f.full.get() === "full", dns: f.dns.get() };
+    try { await saveCandidate(cfg, "VPN settings saved to the candidate."); } catch (e) { toast(e.message); }
+  } }, "Save");
+  const settings = h("section", { class: "panel" }, h("h2", {}, "Settings"),
+    !hasWG0 ? h("p", { class: "action-reset small" }, "No interface wg0 yet: add it on the Interfaces page (a zone and the tunnel's address).") : null,
+    h("div", { class: "grid2" }, Object.values(f).map((x) => x.node)), h("div", { class: "row" }, save));
+
+  // Devices.
+  const showResult = (r) => {
+    const res = r.result;
+    const file = new Blob([res.config], { type: "text/plain" });
+    const dl = h("a", { href: URL.createObjectURL(file), download: res.peer.name + ".conf" }, "Download " + res.peer.name + ".conf");
+    modal(`Device ${res.peer.name}`, h("div", {},
+      h("p", { class: "action-reset" }, res.note),
+      r.qr_svg ? h("img", { src: "data:image/svg+xml;base64," + btoa(r.qr_svg), alt: "QR code of the config, for the WireGuard app", width: 260, height: 260 }) : null,
+      r.qr_error ? h("p", { class: "muted small" }, "No QR code: " + r.qr_error) : null,
+      h("pre", { class: "block mono" }, res.config), h("p", {}, dl)), { submit: null, wide: true });
+  };
+  const addDevice = () => {
+    const name = textField("Device name", "", { required: true, placeholder: "alice-laptop" });
+    const user = textField("User", "", { required: true, placeholder: "alice", hint: "The SJB-OS user it belongs to" });
+    const addr = textField("Tunnel address", "", { placeholder: "next free", hint: "Leave empty to pick one" });
+    const key = textField("Device's public key", "", { placeholder: "optional", hint: "Only if the device made its own keys; otherwise SJB-OS makes them and shows the config once" });
+    modal("Add a device", form([name, user, addr, key], null).node, { submit: "Add", onSubmit: async () => {
+      const r = await api("POST", "vpn/peers", { name: name.get(), user: user.get(), address: addr.get(), public_key: key.get() });
+      await refresh();
+      setTimeout(() => { showResult(r); route(); }, 0);
+    } });
+  };
+  const rekey = (n) => confirmDialog(`New keys for ${n}?`, "The device's current config stops working at the next commit; the new one is shown once.", async () => {
+    const r = await api("POST", "vpn/peers", { name: n, rekey: true });
+    await refresh();
+    setTimeout(() => { showResult(r); route(); }, 0);
+  }, "Rekey", false);
+  const edit = (n, fn, what) => async () => {
+    const cfg = clone(state.cand);
+    cfg.wireguard_peers = fn(cfg.wireguard_peers || []);
+    try { await saveCandidate(cfg, what); } catch (e) { toast(e.message); }
+  };
+  const del = (n) => confirmDialog(`Delete device ${n}?`, "It can't connect after the next commit.", edit(n, (ps) => ps.filter((p) => p.name !== n), `Device ${n} deleted in the candidate.`), "Delete");
+  const toggle = (p) => edit(p.name, (ps) => ps.map((x) => (x.name === p.name ? { ...x, disabled: !x.disabled } : x)), `Device ${p.name} ${p.disabled ? "enabled" : "disabled"} in the candidate.`)();
+  const stateCell = (p) => {
+    const l = live[p.name];
+    if (!l) return h("span", { class: "muted" }, "not committed");
+    const cls = l.state === "connected" ? "action-allow" : l.state === "left-out" ? "action-deny" : "muted";
+    return h("span", { class: cls }, l.state + (l.why ? ` (${l.why})` : ""));
+  };
+  const devices = h("section", { class: "panel" },
+    h("div", { class: "page-head" }, h("h2", {}, "Devices"), h("span", { class: "spacer" }), ro ? null : h("button", { class: "primary", onclick: addDevice }, "Add device")),
+    cand.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Device", "User", "Address", "State", "From", "Last handshake", "Received", "Sent", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, cand.map((p) => {
+        const l = live[p.name] || {};
+        return h("tr", {},
+          h("td", {}, h("strong", {}, p.name), p.disabled ? h("span", { class: "muted small" }, " (disabled)") : null),
+          h("td", {}, p.user), h("td", { class: "mono" }, p.address), h("td", {}, stateCell(p)),
+          h("td", { class: "mono small" }, l.endpoint || ""), h("td", {}, l.last_handshake ? fmtTime(l.last_handshake) : "never"),
+          h("td", { class: "num" }, l.rx_bytes ? fmtBytes(l.rx_bytes) : ""), h("td", { class: "num" }, l.tx_bytes ? fmtBytes(l.tx_bytes) : ""),
+          h("td", { class: "actions" }, ro ? null : [
+            h("button", { class: "link", onclick: () => rekey(p.name) }, "Rekey"),
+            h("button", { class: "link", onclick: () => toggle(p) }, p.disabled ? "Enable" : "Disable"),
+            h("button", { class: "link danger", onclick: () => del(p.name) }, "Delete")]));
+      }))))
+      : h("p", { class: "empty" }, "No devices yet."),
+    h("p", { class: "muted small" }, "While a device is connected its tunnel address carries the tags vpn and vpn-user.<user>: make address groups with those tags to write rules by user. Disabling or deleting a user cuts their devices off within 10 seconds."));
+
+  return h("div", {},
+    h("div", { class: "page-head" }, h("h1", {}, "Remote access VPN"), h("span", { class: "spacer" }), h("button", { onclick: route }, "Refresh")),
+    h("p", { class: "tagline" }, "A side door, for people with papers."),
+    status, settings, devices);
+}
+
 // ---- monitoring: Prometheus and SNMP ------------------------------------------
 const snmpReceiverSpec = (creds) => ({
   key: "snmp_trap_receivers", title: "SNMP trap receivers", singular: "trap receiver",
@@ -2851,7 +2968,7 @@ async function pageRoles() {
 // ---- router ----------------------------------------------------------------
 const pages = {
   dashboard: pageDashboard, policy: pagePolicy, nat: pageNat, objects: pageObjects,
-  network: pageNetwork, routing: pageRouting, dhcp: pageDHCP, apps: pageApps, ips: pageIPS, decryption: pageDecryption, tags: pageTags, revisions: pageRevisions, logs: pageLogs, logforwarding: pageLogForwarding, monitoring: pageMonitoring, backup: pageBackup, certificate: pageCertificate, system: pageSystem,
+  network: pageNetwork, routing: pageRouting, dhcp: pageDHCP, vpn: pageVPN, apps: pageApps, ips: pageIPS, decryption: pageDecryption, tags: pageTags, revisions: pageRevisions, logs: pageLogs, logforwarding: pageLogForwarding, monitoring: pageMonitoring, backup: pageBackup, certificate: pageCertificate, system: pageSystem,
   account: pageAccount, users: pageUsers, roles: pageRoles,
 };
 
@@ -2873,7 +2990,7 @@ async function route() {
   } catch (e) {
     if (e.status !== 401) $("#main").replaceChildren(h("div", { class: "panel" }, errorBox(e)));
   }
-  const titles = { logforwarding: "Log forwarding", monitoring: "Monitoring", backup: "Backup", certificate: "Management certificate", dhcp: "DHCP", apps: "Applications", ips: "IPS", decryption: "Decryption", network: "Interfaces", system: "Administration", account: "My account" };
+  const titles = { vpn: "Remote access VPN", logforwarding: "Log forwarding", monitoring: "Monitoring", backup: "Backup", certificate: "Management certificate", dhcp: "DHCP", apps: "Applications", ips: "IPS", decryption: "Decryption", network: "Interfaces", system: "Administration", account: "My account" };
   document.title = `SJB-OS · ${titles[name] || name[0].toUpperCase() + name.slice(1)}`;
 }
 

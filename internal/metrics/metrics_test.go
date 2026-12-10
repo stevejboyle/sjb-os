@@ -299,6 +299,30 @@ func TestPrometheusGeoIP(t *testing.T) {
 	}
 }
 
+func TestPrometheusVPN(t *testing.T) {
+	s := sample()
+	var buf bytes.Buffer
+	WritePrometheus(&buf, s)
+	if strings.Contains(buf.String(), "sjbos_vpn_") {
+		t.Fatal("VPN metrics with the VPN off")
+	}
+	s.VPN = &VPN{Connected: 1, Peers: []VPNDevice{{Name: "alice-laptop", User: "alice", RxBytes: 100, TxBytes: 200, LastHandshake: 1765300000}, {Name: "bob-phone", User: "bob"}}}
+	buf.Reset()
+	WritePrometheus(&buf, s)
+	checkFormat(t, buf.String())
+	for _, want := range []string{
+		"sjbos_vpn_peers_connected 1\n",
+		`sjbos_vpn_peer_rx_bytes{peer="alice-laptop",user="alice"} 100` + "\n",
+		`sjbos_vpn_peer_tx_bytes{peer="alice-laptop",user="alice"} 200` + "\n",
+		`sjbos_vpn_peer_last_handshake_seconds{peer="alice-laptop",user="alice"} 1765300000` + "\n",
+		`sjbos_vpn_peer_last_handshake_seconds{peer="bob-phone",user="bob"} 0` + "\n",
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %q in\n%s", want, buf.String())
+		}
+	}
+}
+
 func TestPrometheusBondsAndLLDP(t *testing.T) {
 	s := sample()
 	var buf bytes.Buffer
