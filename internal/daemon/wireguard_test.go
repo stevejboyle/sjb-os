@@ -11,20 +11,45 @@ import (
 
 	"github.com/stevejboyle/sjb-os/internal/accounts"
 	"github.com/stevejboyle/sjb-os/internal/netdev"
+	"github.com/stevejboyle/sjb-os/internal/nicaddr"
 	"github.com/stevejboyle/sjb-os/internal/wireguard"
 )
 
-// recNetdev records the last Want.
+// recNetdev records the last Want and stands in for wg0: the server key
+// it runs on (live) is the last applied config's, unless fail makes the
+// sync fail (as wg syncconf can) and leaves it as it was.
 type recNetdev struct {
 	mu   sync.Mutex
 	want netdev.Want
+	fail string
+	live string // the running tunnel's public key
 }
 
 func (r *recNetdev) Sync(w netdev.Want) ([]netdev.State, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if w.WireGuard != nil && r.fail != "" {
+		return []netdev.State{{Name: "wg0", Kind: "wireguard", Error: r.fail}}, nil
+	}
 	r.want = w
+	r.live = ""
+	if w.WireGuard != nil {
+		for _, l := range strings.Split(w.WireGuard.Conf, "\n") {
+			if v, ok := strings.CutPrefix(l, "PrivateKey = "); ok {
+				if k, err := wireguard.ParseKey(v); err == nil {
+					pub, _ := wireguard.PublicKey(k)
+					r.live = pub.String()
+				}
+			}
+		}
+	}
 	return nil, nil
+}
+
+func (r *recNetdev) setFail(s string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fail = s
 }
 
 func (r *recNetdev) wg() *netdev.WireGuard {
@@ -56,10 +81,24 @@ type wgFixture struct {
 	dump   string
 }
 
+// setDump sets the peer lines of wg's dump; its interface line carries the
+// key the stand-in tunnel runs on.
 func (f *wgFixture) setDump(lines ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.dump = "cHJpdg=\tc2VydmVy=\t51820\toff\n" + strings.Join(lines, "")
+	f.dump = strings.Join(lines, "")
+}
+
+func (f *wgFixture) dumpOut() string {
+	f.net.mu.Lock()
+	live := f.net.live
+	f.net.mu.Unlock()
+	if live == "" {
+		live = "c2VydmVy="
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return "cHJpdg=\t" + live + "\t51820\toff\n" + f.dump
 }
 
 func peerLine(key string, handshake time.Time) string {
@@ -82,11 +121,7 @@ func setupWG(t *testing.T) *wgFixture {
 	}
 	d.SetNetdev(f.net)
 	f.setDump()
-	d.SetWireGuard(f.keyDir, func(dev string) (string, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.dump, nil
-	})
+	d.SetWireGuard(f.keyDir, func(dev string) (string, error) { return f.dumpOut(), nil })
 	if err := d.SetCandidate([]byte(vpnConfig(t))); err != nil {
 		t.Fatal(err)
 	}
@@ -262,12 +297,69 @@ func TestAddVPNPeer(t *testing.T) {
 func TestRekeyVPNServer(t *testing.T) {
 	f := setupWG(t)
 	before := f.net.wg().Conf
-	pub, err := f.d.RekeyVPNServerAs(accounts.Root)
+	res, err := f.d.RekeyVPNServerAs(accounts.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.net.wg().Conf == before || f.d.VPN().PublicKey != pub {
-		t.Fatal("new key not applied")
+	if f.net.wg().Conf == before || !res.Applied || res.Warning != "" {
+		t.Fatalf("new key not applied: %+v", res)
+	}
+	if st := f.d.VPN(); st.PublicKey != res.PublicKey || st.KeyPending {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// A rekey whose sync fails (wg syncconf refused) says the key isn't
+// applied, and the status doesn't claim the tunnel uses it; once a sync
+// succeeds, it does. Configs issued meanwhile say so too.
+func TestRekeyVPNServerNotApplied(t *testing.T) {
+	f := setupWG(t)
+	f.d.PollWireGuard()
+	old := f.d.VPN().PublicKey
+	f.net.setFail("wg syncconf wg0: exit status 1: Unable to modify interface")
+	res, err := f.d.RekeyVPNServerAs(accounts.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Applied || !strings.Contains(res.Warning, "not applied") || !strings.Contains(res.Warning, "Unable to modify interface") {
+		t.Fatalf("rekey reported %+v", res)
+	}
+	st := f.d.VPN()
+	if !st.KeyPending || st.ActivePublicKey != old || st.PublicKey != res.PublicKey {
+		t.Fatalf("status %+v (old %s)", st, old)
+	}
+	f.d.PollWireGuard() // the poll agrees: still the old key
+	if st := f.d.VPN(); !st.KeyPending {
+		t.Fatalf("after a poll: %+v", st)
+	}
+	add, err := f.d.AddVPNPeerAs(accounts.Root, VPNPeerRequest{Name: "carol-laptop", User: "alice"})
+	if err != nil || !strings.Contains(add.Note, "isn't using the server's new key yet") {
+		t.Fatalf("add during a pending key: %v %+v", err, add)
+	}
+	f.net.setFail("")
+	f.d.mu.Lock()
+	f.d.syncNetLocked(nicaddr.Background) // the 10 s resync
+	f.d.mu.Unlock()
+	f.d.PollWireGuard()
+	if st := f.d.VPN(); st.KeyPending || st.PublicKey != res.PublicKey {
+		t.Fatalf("after the resync: %+v", st)
+	}
+}
+
+// With WireGuard off, a rekey only saves the key and says so.
+func TestRekeyVPNServerOff(t *testing.T) {
+	f := setupWG(t)
+	cfg := strings.Replace(vpnConfig(t), `enabled: "on"`, `enabled: "off"`, 1)
+	cfg = strings.Replace(cfg, "  - name: wg0\n    zone: vpn\n    address: 10.99.0.1/24\n", "", 1)
+	if err := f.d.SetCandidate([]byte(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Commit("steve", "vpn off", 0); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.d.RekeyVPNServerAs(accounts.Root)
+	if err != nil || res.Applied || !strings.Contains(res.Warning, "WireGuard is off") {
+		t.Fatalf("%+v %v", res, err)
 	}
 }
 

@@ -14,17 +14,20 @@ import (
 
 // vpnStatus is GET /v1/vpn.
 type vpnStatus struct {
-	Enabled   bool       `json:"enabled"`
-	Listen    string     `json:"listen_interface"`
-	Port      int        `json:"port"`
-	Endpoint  string     `json:"endpoint"`
-	Address   string     `json:"address"`
-	PublicKey string     `json:"public_key"`
-	Tunnel    string     `json:"tunnel"`
-	Error     string     `json:"error"`
-	Peers     []vpnPeer  `json:"peers"`
-	ReadAt    *time.Time `json:"read_at"`
-	Connected int        `json:"connected"`
+	Enabled   bool   `json:"enabled"`
+	Listen    string `json:"listen_interface"`
+	Port      int    `json:"port"`
+	Endpoint  string `json:"endpoint"`
+	Address   string `json:"address"`
+	PublicKey string `json:"public_key"`
+	// KeyPending: the tunnel still runs on ActivePublicKey.
+	KeyPending      bool       `json:"key_pending"`
+	ActivePublicKey string     `json:"active_public_key"`
+	Tunnel          string     `json:"tunnel"`
+	Error           string     `json:"error"`
+	Peers           []vpnPeer  `json:"peers"`
+	ReadAt          *time.Time `json:"read_at"`
+	Connected       int        `json:"connected"`
 }
 
 type vpnPeer struct {
@@ -72,6 +75,9 @@ func writeVPN(w io.Writer, st vpnStatus) error {
 	fmt.Fprintf(w, "tunnel:      wg0 %s\n", st.Address)
 	if st.PublicKey != "" {
 		fmt.Fprintf(w, "public key:  %s\n", st.PublicKey)
+		if st.KeyPending {
+			fmt.Fprintf(w, "             NOT APPLIED YET: the tunnel still uses %s; new device configs won't connect until it's applied (ngfwd retries every 10 s)\n", st.ActivePublicKey)
+		}
 	}
 	fmt.Fprintf(w, "devices:     %d, %d connected (show vpn peers)\n", len(st.Peers), st.Connected)
 	return nil
@@ -130,9 +136,16 @@ func requestVPN(args []string, in io.Reader) error {
 		}
 		var r struct {
 			PublicKey string `json:"public_key"`
+			Applied   bool   `json:"applied"`
+			Warning   string `json:"warning"`
 		}
 		json.Unmarshal(out, &r)
 		fmt.Printf("New server public key: %s\n", r.PublicKey)
+		if r.Applied {
+			fmt.Println("The tunnel uses it now.")
+		} else {
+			fmt.Println("NOT APPLIED YET: " + r.Warning)
+		}
 		return nil
 	case len(args) == 3 && args[0] == "peer" && args[1] == "rekey":
 		return addPeer(map[string]any{"name": args[2], "rekey": true})

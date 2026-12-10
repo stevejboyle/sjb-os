@@ -2121,7 +2121,7 @@ async function pageVPN() {
     : st.tunnel === "up" ? h("span", { class: "action-allow" }, "up") : st.tunnel === "starting" ? h("span", { class: "muted" }, "starting") : h("span", { class: "action-deny" }, "down");
   const rekeyServer = () => confirmDialog("Replace the server key?", "Every device's config stops working at once and must be issued again (Rekey on each device).", async () => {
     const r = await api("POST", "vpn/server/rekey");
-    toast("New server public key: " + r.public_key);
+    toast(r.applied ? "New server key in use: " + r.public_key : "New key saved, NOT applied yet: " + r.warning);
     route();
   }, "Replace key");
   const status = h("section", { class: "panel" },
@@ -2131,7 +2131,7 @@ async function pageVPN() {
       ["Listens on", `${st.listen_interface} udp ${st.port}`],
       ["Endpoint", st.endpoint],
       ["Tunnel address", `wg0 ${st.address}`],
-      ["Public key", st.public_key || "made at the first commit"],
+      ["Public key", st.public_key ? (st.key_pending ? `${st.public_key} — NOT APPLIED YET: the tunnel still uses ${st.active_public_key}; new device configs won't connect until it is` : st.public_key) : "made at the first commit"],
       ["Devices", `${(st.peers || []).length}, ${st.connected} connected`],
     ].map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", { class: "mono" }, v)))))
       : h("p", { class: "muted small" }, "Off. Add a zone (say vpn), add interface wg0 in it with the tunnel's address (say 10.99.0.1/24) on the Interfaces page, fill in the settings below, then commit."),

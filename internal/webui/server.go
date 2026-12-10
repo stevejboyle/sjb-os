@@ -421,12 +421,12 @@ func New(d *daemon.Daemon, o Options) http.Handler {
 		reply(w, map[string]any{"result": res, "qr_svg": qr, "qr_error": qerr}, nil)
 	}))
 	mux.HandleFunc("POST /ui/api/vpn/server/rekey", s.auth(accounts.NeedChange(accounts.VPN), func(w http.ResponseWriter, r *http.Request, ss *session, _ string) {
-		pub, err := s.d.RekeyVPNServerAs(ss.caller())
+		res, err := s.d.RekeyVPNServerAs(ss.caller())
 		if err != nil {
 			daemonFail(w, err)
 			return
 		}
-		reply(w, map[string]string{"public_key": pub}, nil)
+		reply(w, res, nil)
 	}))
 	mux.HandleFunc("GET /ui/api/nics", s.auth(accounts.NeedView(accounts.Monitoring), func(w http.ResponseWriter, r *http.Request, _ *session, _ string) {
 		st := s.d.NICs()

@@ -423,8 +423,8 @@ func (d *Daemon) mgmtRoutes() []mgmtRoute {
 			reply(w, res, err)
 		}},
 		{"POST /v1/vpn/server/rekey", accounts.NeedChange(accounts.VPN), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
-			pub, err := d.RekeyVPNServerAs(c)
-			reply(w, map[string]string{"public_key": pub}, err)
+			res, err := d.RekeyVPNServerAs(c)
+			reply(w, res, err)
 		}},
 		{"GET /v1/snmp", view(accounts.Logging), func(w http.ResponseWriter, r *http.Request, c accounts.Caller) {
 			reply(w, d.SNMP(), nil)

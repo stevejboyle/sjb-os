@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,10 @@ type wgState struct {
 	peers  []wireguard.PeerState
 	polled time.Time
 	err    string
+	// live is the public key the running tunnel uses, from the last read
+	// of wg's dump ("": not read). It differs from the saved key while a
+	// new one isn't applied yet.
+	live string
 }
 
 type wgReg struct {
@@ -171,12 +176,12 @@ func (d *Daemon) PollWireGuard() {
 	d.mu.Unlock()
 	now := d.Now()
 	var states []wireguard.PeerState
-	var pollErr string
+	var pollErr, live string
 	on := cfg != nil && cfg.WireGuard.On() && d.wg.dump != nil
 	if on {
 		out, err := d.wg.dump(config.WireGuardDevice)
 		if err == nil {
-			_, states, err = wireguard.ParseDump(out)
+			live, states, err = wireguard.ParseDump(out)
 		}
 		if err != nil {
 			pollErr = err.Error()
@@ -243,9 +248,9 @@ func (d *Daemon) PollWireGuard() {
 
 	d.wg.mu.Lock()
 	d.wg.reg = reg
-	d.wg.peers, d.wg.polled, d.wg.err = states, now, pollErr
+	d.wg.peers, d.wg.polled, d.wg.err, d.wg.live = states, now, pollErr, live
 	if !on {
-		d.wg.peers, d.wg.polled = nil, time.Time{}
+		d.wg.peers, d.wg.polled, d.wg.live = nil, time.Time{}, ""
 	}
 	d.wg.mu.Unlock()
 }
@@ -264,17 +269,22 @@ func wgTags(user string) []string {
 
 // VPNStatus is GET /v1/vpn.
 type VPNStatus struct {
-	Enabled   bool       `json:"enabled"`
-	Listen    string     `json:"listen_interface,omitempty"`
-	Port      int        `json:"port,omitempty"`
-	Endpoint  string     `json:"endpoint,omitempty"`
-	Address   string     `json:"address,omitempty"`
-	PublicKey string     `json:"public_key,omitempty"`
-	Tunnel    string     `json:"tunnel"` // up, down, starting, off
-	Error     string     `json:"error,omitempty"`
-	Peers     []VPNPeer  `json:"peers"`
-	ReadAt    *time.Time `json:"read_at,omitempty"`
-	Connected int        `json:"connected"`
+	Enabled  bool   `json:"enabled"`
+	Listen   string `json:"listen_interface,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
+	Address  string `json:"address,omitempty"`
+	// PublicKey is the saved server key, the one device configs are issued
+	// with. KeyPending: the running tunnel still uses another
+	// (ActivePublicKey), so new configs won't connect until it's applied.
+	PublicKey       string     `json:"public_key,omitempty"`
+	KeyPending      bool       `json:"key_pending,omitempty"`
+	ActivePublicKey string     `json:"active_public_key,omitempty"`
+	Tunnel          string     `json:"tunnel"` // up, down, starting, off
+	Error           string     `json:"error,omitempty"`
+	Peers           []VPNPeer  `json:"peers"`
+	ReadAt          *time.Time `json:"read_at,omitempty"`
+	Connected       int        `json:"connected"`
 }
 
 // VPNPeer is one device in VPNStatus.
@@ -313,8 +323,11 @@ func (d *Daemon) VPN() VPNStatus {
 		}
 	}
 	d.wg.mu.Lock()
-	out, states, polled, pollErr := d.wg.out, d.wg.peers, d.wg.polled, d.wg.err
+	out, states, polled, pollErr, live := d.wg.out, d.wg.peers, d.wg.polled, d.wg.err, d.wg.live
 	d.wg.mu.Unlock()
+	if st.Enabled && live != "" && st.PublicKey != "" && live != st.PublicKey {
+		st.KeyPending, st.ActivePublicKey = true, live
+	}
 	if st.Enabled {
 		switch {
 		case pollErr != "":
@@ -479,36 +492,83 @@ func (d *Daemon) AddVPNPeerAs(c accounts.Caller, req VPNPeerRequest) (*VPNPeerAd
 	if req.Rekey {
 		note += " The old key stops working at the commit."
 	}
+	d.wg.mu.Lock()
+	live := d.wg.live
+	d.wg.mu.Unlock()
+	if live != "" && live != serverPub.String() {
+		note += " The tunnel isn't using the server's new key yet (show vpn), so this config won't connect until it is."
+	}
 	return &VPNPeerAdded{Peer: peer, Config: wireguard.ClientConfig(client), OwnKey: priv == "", Note: note}, nil
 }
 
 // RekeyVPNServerAs replaces the server's key. Every client config must be
 // issued again; the tunnel takes the new key at once.
-func (d *Daemon) RekeyVPNServerAs(c accounts.Caller) (string, error) {
+func (d *Daemon) RekeyVPNServerAs(c accounts.Caller) (*VPNServerRekey, error) {
 	if _, err := d.Authorize(c, accounts.NeedChange(accounts.VPN)); err != nil {
-		return "", err
+		return nil, err
 	}
 	if d.wg.keyDir == "" {
-		return "", fmt.Errorf("%w: WireGuard isn't available on this system", ErrInvalid)
+		return nil, fmt.Errorf("%w: WireGuard isn't available on this system", ErrInvalid)
 	}
 	k, err := wireguard.GenerateKey()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	pub, err := wireguard.PublicKey(k)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := wireguard.SaveServerKey(d.wg.keyDir, k); err != nil {
-		return "", err
+		return nil, err
 	}
 	d.log.Warn("WireGuard server key replaced: every device needs a new config", "public_key", pub.String(), "by", c.Author())
+	res := &VPNServerRekey{PublicKey: pub.String()}
+	var problems []string
 	for _, w := range d.syncNetLocked(nicaddr.Background) {
 		d.log.Warn(w)
+		if strings.Contains(w, config.WireGuardDevice) || strings.Contains(strings.ToLower(w), "wireguard") {
+			problems = append(problems, w)
+		}
 	}
-	return pub.String(), nil
+	if d.wantWG == nil || !d.wantWG.WireGuard.On() || d.wg.dump == nil {
+		res.Warning = "WireGuard is off: the tunnel uses this key when it's turned on."
+		return res, nil
+	}
+	// Saved isn't applied: read the key the running tunnel uses.
+	var live string
+	out, err := d.wg.dump(config.WireGuardDevice)
+	if err == nil {
+		live, _, err = wireguard.ParseDump(out)
+	}
+	if err != nil {
+		problems = append(problems, err.Error())
+	} else {
+		d.wg.mu.Lock()
+		d.wg.live = live
+		d.wg.mu.Unlock()
+	}
+	if live == pub.String() {
+		res.Applied = true
+		return res, nil
+	}
+	why := "the tunnel still uses the old key"
+	if len(problems) > 0 {
+		why = strings.Join(problems, "; ")
+	}
+	res.Warning = "The new key is saved but not applied yet (" + why + "). ngfwd retries every 10 s; show vpn says when it's live. Device configs issued until then won't connect."
+	d.log.Warn("WireGuard server key saved but not applied yet", "why", why)
+	return res, nil
+}
+
+// VPNServerRekey reports a server rekey. Applied: the running tunnel uses
+// the new key; otherwise Warning says why not (the key is saved either way,
+// and the 10 s resync keeps applying it).
+type VPNServerRekey struct {
+	PublicKey string `json:"public_key"`
+	Applied   bool   `json:"applied"`
+	Warning   string `json:"warning,omitempty"`
 }
 
 // VPNPeerNames lists the candidate's peers (completion).

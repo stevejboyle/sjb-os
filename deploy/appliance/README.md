@@ -708,7 +708,11 @@ makes them knock each other off.
 - **Rekeying.** `request vpn peer rekey NAME` issues a new config for a
   lost or replaced device (the old one stops at the next commit). `request
   vpn server rekey` replaces the firewall's own key: every device then
-  needs a new config.
+  needs a new config. It says whether the tunnel already uses the new
+  key. If not (wireguard-tools failed, say), the key is saved and ngfwd
+  keeps applying it every 10 s; until then `show vpn` and the web UI
+  mark it NOT APPLIED YET with the key the tunnel still uses, and configs
+  issued meanwhile say they won't connect yet.
 - `show vpn` shows the tunnel, `show vpn peers` each device: state
   (connected, idle, disabled, left out and why), where it connects from,
   the last handshake and traffic. "VPN peer connected/disconnected" lines
