@@ -270,7 +270,7 @@ exit
 	# removes its file and the bond, and leaves the members down.
 	for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' lldpd" 2>/dev/null) == installed ]] && break; sleep 2; done
 	for _ in $(seq 60); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' wireguard-tools" 2>/dev/null) == installed ]] && break; sleep 2; done
-	script=$'configure\nset application-group rbtest member [ youtube category:vpn ]\nset bond lag1 members [ nic3 nic4 ]\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset lldp enabled on\nset zone vpn\nset interface wg0 zone vpn address 10.99.0.1/24\nset wireguard enabled on\ncommit -m "boot test: before rollback to base"\nexit\nexit\n'
+	script=$'configure\nset application-group rbtest member [ youtube category:vpn ]\nset bond lag1 members [ nic3 nic4 ]\nset zone bondz\nset interface lag1 zone bondz address 10.97.0.15/24\nset lldp enabled on\nset zone vpn\nset interface wg0 zone vpn address 10.99.0.1/24\nset wireguard enabled on networks [ 10.10.1.0/24 ]\ncommit -m "boot test: before rollback to base"\nexit\nexit\n'
 	retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" >/dev/null 2>&1
 	for _ in $(seq 20); do [[ $(root_run systemctl is-active lldpd) == active ]] && break; sleep 1; done
 	pre="$(root_run 'cat /sys/class/net/lag1/bonding/slaves 2>&1') $(root_run systemctl is-active lldpd)"
@@ -1758,6 +1758,7 @@ root_run 'set -e
 	ip netns add wgcn
 	ip link add wgo type veth peer name wgi; ip link set wgi netns wgcn
 	ip link set wgo up; ip -n wgcn link set lo up; ip -n wgcn link set wgi up
+	ip addr add 10.95.0.1/24 dev wgo # a test veth: ngfwd manages only the appliance NICs addresses
 	ip -n wgcn addr add 10.95.0.10/24 dev wgi' >/dev/null 2>&1
 script=$'configure\nset zone wgoz\nset interface wgo zone wgoz address 10.95.0.1/24\nset zone vpn\nset interface wg0 zone vpn address 10.99.0.1/24\nset wireguard enabled on listen-interface wgo endpoint 10.95.0.1 networks [ 10.10.1.0/24 ]\ncommit -m "boot test: vpn on"\nexit\nexit\n'
 out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<"$script" 2>&1)
@@ -1765,7 +1766,7 @@ wi=$(root_run 'ip -4 -br addr show wg0; wg show wg0 listen-port; stat -c %a /etc
 [[ $out == *"committed revision"* && $wi == *10.99.0.1/24* && $wi == *$'\n51820\n600\n'* && $wi == *'iifname "wgo" udp dport 51820 accept'* ]] &&
 	pass "VPN on: wg0 up with 10.99.0.1/24, listening on 51820 (wgo), server key 0600, the port open in the input chain" || fail "VPN on: ${out: -300} / $wi"
 add=$(cli_run request vpn peer add bt-laptop user "$ADMIN" 2>&1)
-conf=$(awk '/^\[Interface\]/ {p=1} p && NF==0 && seen {exit} p {print; if (/PersistentKeepalive/) seen=1}' <<<"$add")
+conf=$(awk '/^---- end ----/ {exit} /^\[Interface\]/ {p=1} p' <<<"$add")
 out=$(retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no "$ADMIN@127.0.0.1" <<<$'configure\ncommit -m "boot test: vpn device"\nexit\nexit\n' 2>&1)
 [[ $conf == *"PrivateKey = "*"Endpoint = 10.95.0.1:51820"* && $add == *"█"* ]] &&
 	pass "request vpn peer add: the device's config and a QR code, once" || fail "peer add: ${add:0:600}"
@@ -1784,7 +1785,7 @@ for _ in $(seq 15); do vp=$(cli_run show vpn peers 2>&1); grep -E '^bt-laptop ' 
 tg=$(cli_run show tags 2>&1)
 [[ -n $ok ]] && grep -E '^bt-laptop ' <<<"$vp" | grep -q connected && [[ $tg == *"vpn-user.$ADMIN"* ]] &&
 	pass "a device connects through wgo: pings 10.99.0.1 through the tunnel, show vpn peers says connected, its address tagged vpn-user.$ADMIN" ||
-	fail "VPN device: ping=${ok:-no} / $vp / $(grep vpn <<<"$tg")"
+	fail "VPN device: ping=${ok:-no} / $vp / $(grep vpn <<<"$tg") / client: $(root_run 'ip netns exec wgcn wg show 2>&1 | grep -v "private key"; wg show wg0 2>&1 | grep -v "private key"')"
 if [[ -n ${pk:-} ]]; then
 	vm=
 	for _ in $(seq 5); do vm=$(curl -sk -H "Authorization: Bearer $pk" "https://127.0.0.1:$API_PORT/metrics" | grep '^sjbos_vpn_'); [[ $vm == *"sjbos_vpn_peers_connected 1"* ]] && break; sleep 3; done

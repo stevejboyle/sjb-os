@@ -267,7 +267,10 @@ func (v *validator) wireguard(c *Config) {
 		}
 	}
 	listen := w.ListenOf()
-	if w.On() || w.ListenInterface != "" {
+	// Checked only while it's on: turning WireGuard off and deleting the
+	// interface it listened on, in one commit, must work. The setting is
+	// checked again when it's turned back on.
+	if w.On() {
 		var li *Interface
 		for i := range c.Interfaces {
 			if c.Interfaces[i].Name == listen {

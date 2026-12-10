@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,6 +110,19 @@ func TestWireGuardInvalid(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want an error with %q", name, err, tc.want)
 		}
+	}
+}
+
+// Off, the settings may name an interface that's gone: turning WireGuard
+// off and deleting its listen interface is one commit.
+func TestWireGuardOffStaleListen(t *testing.T) {
+	c := wgBase()
+	c.WireGuard.Enabled = "off"
+	c.WireGuard.ListenInterface = "gone"
+	c.WireGuardPeers = nil
+	c.Interfaces = slices.DeleteFunc(c.Interfaces, func(i Interface) bool { return i.Name == WireGuardDevice })
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
 
