@@ -39,8 +39,8 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 ## The evidence
 
-- **Time:** 30 days of calendar time (2026-11-08 to 2026-12-07, 66
-  releases through 0.9.20-r06) and about 45.1 hours of Steve's active
+- **Time:** 33 days of calendar time (2026-11-08 to 2026-12-10, 67
+  releases through 0.9.21-r01) and about 46.4 hours of Steve's active
   time. The first milestone took nine days (to 0.9.9-r08, 38 releases)
   and 27.3 hours, of which 22.9 took it to its first full release
   (0.9.9-r03) and 0.6 went on TLS decryption (0.9.9-r04 to r06). The
@@ -50,10 +50,10 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
   and SNMP) and its hardening, and Debian security updates and the
   kernel through the signed bundles. The hours are estimates of active time derived from the session
   transcripts, not stopwatch measurements: a gap between Steve's messages
-  counts in full up to 30 minutes and as 5 minutes beyond that, and twenty-one
+  counts in full up to 30 minutes and as 5 minutes beyond that, and twenty-two
   figures (three of 0.5 hours: his ChatGPT reviews and the 2026-11-21
   follow-ups; 1.3 hours for 0.9.13-r01; 0.3 for 0.9.13-r02; 0.8 for
-  0.9.13-r03; 1.0 for 0.9.14-r01; 1.3 for 0.9.15-r01; 1.3 for 0.9.16-r01; 1.5 for 0.9.17-r01; 2.0 for 0.9.17-r02; 0.5 for 0.9.17-r03; 0.5 for 0.9.18-r01; 0.25 for 0.9.18-r02; 0.25 for 0.9.18-r03; 0.25 for 0.9.18-r04; 0.25 for 0.9.19-r01; 0.25 for 0.9.19-r02; 0.5 for 0.9.20-r01; 0.25 for 0.9.20-r05; 0.5 for 0.9.20-r06) are his own
+  0.9.13-r03; 1.0 for 0.9.14-r01; 1.3 for 0.9.15-r01; 1.3 for 0.9.16-r01; 1.5 for 0.9.17-r01; 2.0 for 0.9.17-r02; 0.5 for 0.9.17-r03; 0.5 for 0.9.18-r01; 0.25 for 0.9.18-r02; 0.25 for 0.9.18-r03; 0.25 for 0.9.18-r04; 0.25 for 0.9.19-r01; 0.25 for 0.9.19-r02; 0.5 for 0.9.20-r01; 0.25 for 0.9.20-r05; 0.5 for 0.9.20-r06; 1.25 for 0.9.21-r01) are his own
   estimates. Row by row:
   [docs/effort-log.md](docs/effort-log.md).
 - **AI cost:** a $20/month Claude Pro plan. The 2.4 billion tokens it
@@ -84,7 +84,7 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
   `deploy/appliance/soak-test.sh` runs the appliance under continuous
   traffic, monitoring, commits and failures for a set time (20 minutes by
   default, 24 hours for the long run), recording resource use.
-- **Releases:** 66 through 2026-12-07 (0.9.20-r06); the 38 in the first
+- **Releases:** 67 through 2026-12-10 (0.9.21-r01); the 38 in the first
   nine days (through 0.9.9-r08) were each gated by the boot test. Since r08,
   version bumps and the r10 fix get the boot test, and other revisions
   run the tests that cover their change. The public history starts at
@@ -95,9 +95,9 @@ AI (ChatGPT) and by the automated tests and boot tests described below.
 
 | | Built the usual way (estimate) | Built with AI (from the record) |
 | --- | --- | --- |
-| Time to build | About 16 months | 30 days, Nov 8 to Dec 7, 2026 (to 0.9.20-r06) |
+| Time to build | About 16 months | 33 days, Nov 8 to Dec 10, 2026 (to 0.9.21-r01) |
 | People | One specialist, or about eight engineers | One person directing AI |
-| Human hours | 3,100 to 19,100 engineering hours | About 45.1 hours over those 30 days (27.3 in the first nine), estimated from the session transcripts |
+| Human hours | 3,100 to 19,100 engineering hours | About 46.4 hours over those 33 days (27.3 in the first nine), estimated from the session transcripts |
 | Cost | $460,000 to $1.8 million in salary and benefits | A $20/month Claude Pro plan ($760 of tokens at API list prices) |
 
 The left column is a model-based estimate; the right comes from the
@@ -146,13 +146,13 @@ maintenance) is out of scope.
 SJB-OS ("Stops Junk at the Border") is a firewall appliance for VMware:
 zone-based policy compiled to nftables, application identification with
 nDPI, inline intrusion prevention with Suricata, outbound TLS decryption,
-host tagging through an API, routing and DHCP, managed with a commit/rollback configuration model
+host tagging through an API, routing and DHCP, remote access over WireGuard, managed with a commit/rollback configuration model
 from a web UI and a CLI. See [Status](#status) for exactly what is
 implemented and tested.
 
 The heavy lifting happens in established open-source software that SJB-OS
 configures and ties together: the Linux kernel's netfilter (nftables,
-conntrack, NFQUEUE), nDPI, Suricata with the Emerging Threats Open
+conntrack, NFQUEUE) and WireGuard, nDPI, Suricata with the Emerging Threats Open
 signatures, FRRouting, ISC Kea, OpenSSH and Debian. Their authors deserve
 the credit for what they do; see [Built on](#built-on).
 
@@ -341,11 +341,16 @@ been independently security-tested.
      kept apart from WireGuard: a NIC moved into a bond kept its old
      address (found on ESXi), and a rollback below 0.9.13 could leave
      snmpd running (found by the boot test).
-3. **0.9.21-r01:** WireGuard VPN for remote access, reviewed with ChatGPT,
-   with 0.9.21-r02 if the review needs fixes.
+3. **0.9.21-r01:** WireGuard VPN for remote access, done 2026-12-10.
+   ChatGPT's review found one problem (a server rekey could report success
+   before the tunnel used the new key), fixed before release, as was an
+   AppArmor restriction GitHub's CI found (it doesn't affect the appliance
+   today). Boot tests passed: 288 checks upgrading the 0.9.20-r04 image and
+   272 on the fresh OVA. Not yet used by real phones or laptops over the
+   internet.
 4. **Final review and soak:** a full review with ChatGPT, the tests it calls
-   for, and every document brought up to date. Fixes go into the next 0.9.21
-   revision, and that build then gets a 24-hour soak.
+   for, and every document brought up to date. Fixes go into 0.9.21-r02,
+   and that build then gets a 24-hour soak.
 5. **1.0.0-r00:** that reviewed, soaked build, renumbered. No code changes,
    only the version and the docs.
 
@@ -405,6 +410,8 @@ UI) configures and connects these projects, which do the real work:
   (Proofpoint): intrusion prevention
 - **[FRRouting](https://frrouting.org)**: BGP and OSPF
 - **[ISC Kea](https://www.isc.org/kea/)**: DHCP
+- **[WireGuard](https://www.wireguard.com)**: the kernel's implementation
+  and wireguard-tools, for remote access (libqrencode draws the QR codes)
 - **[Debian](https://www.debian.org)** 13, OpenSSH, OpenSSL, open-vm-tools
 - **[Go](https://go.dev)** and gopkg.in/yaml.v3
 
