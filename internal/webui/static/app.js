@@ -862,14 +862,15 @@ function lldpPanel(st) {
 
 const ifaceSpec = (devs, nics) => ({
   key: "interfaces", title: "Interfaces", singular: "interface",
-  note: "The NICs are mgmt, inside and outside; mgmt has no zone and is never filtered. NICs added to the VM are named nic3, nic4, ... within seconds; add one here like any NIC (a zone and address, or VLANs on it), or join several into a bond (Bonds below) and add the bond here. Add a VLAN as parent.id, e.g. inside.20 or lag1.30 (the port group must trunk VLANs: VLAN 4095). A NIC or bond with no zone that carries VLANs is a trunk: no address, untagged traffic dropped.",
+  note: "wg0 is the WireGuard tunnel: give it a zone and the tunnel's address (say 10.99.0.1/24) here, then turn it on under Remote access VPN. The NICs are mgmt, inside and outside; mgmt has no zone and is never filtered. NICs added to the VM are named nic3, nic4, ... within seconds; add one here like any NIC (a zone and address, or VLANs on it), or join several into a bond (Bonds below) and add the bond here. Add a VLAN as parent.id, e.g. inside.20 or lag1.30 (the port group must trunk VLANs: VLAN 4095). A NIC or bond with no zone that carries VLANs is a trunk: no address, untagged traffic dropped.",
   blank: () => ({ name: "", zone: "", address: "", vrf: "" }),
   columns: [
     ["Name", (i) => h("strong", {}, i.name)],
     ["Zone", (i) => i.zone || h("span", { class: "muted" }, i.name === state.cand.system.mgmt_interface ? "none" : "trunk (VLANs only)")],
     ["VRF", (i) => (i.name === state.cand.system.mgmt_interface ? "mgmt" : i.vrf || h("span", { class: "muted" }, "default"))],
     ["Address", (i) => h("span", { class: "mono" }, i.address || "")],
-    ["State", (i) => (isVLAN(i.name) || isBond(i.name) ? devState(devs, i.name) : nicState(nics, i))],
+    ["State", (i) => (i.name === "wg0" ? ((state.cand.wireguard || {}).enabled === "on" ? devState(devs, i.name) : h("span", { class: "muted" }, "WireGuard off (Remote access VPN page)"))
+      : isVLAN(i.name) || isBond(i.name) ? devState(devs, i.name) : nicState(nics, i))],
   ],
   form: (i) => {
     const f = {

@@ -61,6 +61,14 @@ func TestWireGuardValid(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatalf("off with peers kept: %v", err)
 	}
+	// Off, with wg0 listed, even without an address yet: valid, so the web
+	// UI can add the interface before turning WireGuard on.
+	c = wgBase()
+	c.WireGuard.Enabled = ""
+	c.Interfaces[3].Address = ""
+	if err := c.Validate(); err != nil {
+		t.Fatalf("off with wg0 listed: %v", err)
+	}
 	// A static group resolves to its members.
 	c = wgBase()
 	c.WireGuard.Networks = []string{"hosts"}
@@ -76,7 +84,6 @@ func TestWireGuardInvalid(t *testing.T) {
 	}{
 		"enabled":        {func(c *Config) { c.WireGuard.Enabled = "yes" }, "must be on or off"},
 		"no wg0":         {func(c *Config) { c.Interfaces = c.Interfaces[:3] }, "add the tunnel under interfaces"},
-		"wg0 when off":   {func(c *Config) { c.WireGuard.Enabled = "" }, "turn WireGuard on"},
 		"no address":     {func(c *Config) { c.Interfaces[3].Address = "" }, "needs an address"},
 		"tiny subnet":    {func(c *Config) { c.Interfaces[3].Address = "10.99.0.1/31" }, "too small"},
 		"mgmt listen":    {func(c *Config) { c.WireGuard.ListenInterface = "mgmt0" }, "management interface"},

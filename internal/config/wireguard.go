@@ -239,12 +239,9 @@ func (v *validator) wireguard(c *Config) {
 			v.add(fmt.Sprintf("bonds[%d] %q", i, b.Name), "%s is the WireGuard tunnel's name", WireGuardDevice)
 		}
 	}
-	if !w.On() {
-		if wg != nil {
-			v.add("interfaces "+strconv.Quote(WireGuardDevice), "%s is the WireGuard tunnel; turn WireGuard on (set wireguard enabled on) or remove the interface", WireGuardDevice)
-		}
-		// Peers may stay in an off config; they are still checked below.
-	}
+	// Off, wg0 may stay listed (netdev only makes the device while WireGuard
+	// is on): the web UI saves one change at a time, so it adds the
+	// interface before turning WireGuard on. Peers are still checked below.
 	var subnet netip.Prefix
 	if w.On() {
 		switch {
