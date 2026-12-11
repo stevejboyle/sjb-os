@@ -7,6 +7,9 @@
 #   DURATION: e.g. 20m (the default, for routine runs), 2h, 24h.
 #   SOAK_INTERVAL: seconds per round (default 60).
 #   SOAK_OUT: where the results go (default build/soak-<time>).
+#   UPGRADE: an .upgrade bundle to install on the image before the rounds
+#     start (as boot-test.sh does), so a release shipped as a bundle only is
+#     soaked as built; the report names both versions.
 # Needs what boot-test.sh needs (qemu-system-x86_64, curl,
 # python3) plus net-snmp's snmpget (nix shell nixpkgs#net-snmp).
 #
@@ -113,6 +116,17 @@ cli() { retry255 pwlogin "$PW" ssh "${SSHOPTS[@]}" -T -o PubkeyAuthentication=no
 for _ in $(seq 20); do root_run true && break; sleep 3; done
 root_run true || { echo "no root login"; exit 1; }
 VERSION=$(root_run cat /etc/ngfw-version)
+if [[ -n ${UPGRADE:-} ]]; then
+	BASEV=$VERSION
+	note "installing $(basename "$UPGRADE") (sha256 $(shasum -a 256 "$UPGRADE" | cut -c1-64)) on the $BASEV image"
+	root_run "cat > /tmp/new.upgrade" <"$UPGRADE"
+	out=$(root_run fwctl upgrade apply /tmp/new.upgrade 2>&1)
+	echo "$out" >"$OUT/install.log"
+	VERSION=$(root_run cat /etc/ngfw-version)
+	[[ $VERSION != "$BASEV" && $out == *"is running"* ]] || { echo "install failed: $(tail -5 <<<"$out")"; exit 1; }
+	root_run rm -f /tmp/new.upgrade
+	note "upgraded $BASEV -> $VERSION"
+fi
 for _ in $(seq 90); do [[ $(root_run "dpkg-query -W -f='\${db:Status-Status}' suricata snmpd" 2>/dev/null) == installedinstalled ]] && break; sleep 2; done
 
 # --- setup: client and server behind the firewall --------------------------------
