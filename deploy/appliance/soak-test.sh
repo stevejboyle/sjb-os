@@ -178,7 +178,18 @@ sleep 3
 
 V3=(-v3 -u soak -l authPriv -a SHA-256 -A "$A1" -x AES -X "$P1" -t 5 -r 1 -On)
 export MIBS=
-get() { root_run "ip netns exec skc python3 /root/traffic.py client $1 10.93.0.2 $2"; }
+get() { root_run "PORTLOG=/root/ports.log ip netns exec skc python3 /root/traffic.py client $1 10.93.0.2 $2"; }
+# What a failed request looked like: its source port, any earlier request from
+# that port (a port reused within minutes of an IPS block meets the blocked
+# connection's conntrack entry), the entries and the test server's sockets.
+diag() {
+	root_run 'date -u +%FT%TZ
+		l=$(tail -2 /root/ports.log | grep " plain " | tail -1); p=$(echo "$l" | cut -d" " -f2)
+		echo "last plain request: $l"; echo "every request from port $p:"; awk -v p="$p" "\$2 == p" /root/ports.log
+		echo "conntrack:"; conntrack -L -p tcp 2>/dev/null | grep 8080; conntrack -S
+		cat /proc/net/netfilter/nfnetlink_queue
+		echo "test server:"; ip netns exec sks ss -tan "( sport = :8080 )" | cut -d" " -f1 | sort | uniq -c' >"$OUT/diag-round-$round-$1.txt" 2>&1
+}
 now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
 echo "round,time,ngfwd_cpu_pct,ngfwd_rss_kb,ngfwd_threads,ngfwd_children,sessions,scrape_ms,scrape_sections_current,snmp_ms,commit_ms,xfer_mbps,xfer_mbps_loaded,ping_ms,restarts_ngfwd,restarts_snmpd,restarts_ips,restarts_appidd,disk_used_kb,journal_kb" >"$CSV"
 note "soak start: SJB-OS $VERSION, duration $DURATION ($TOTAL s), round every $INTERVAL s"
@@ -188,14 +199,14 @@ while (($(date +%s) - START < TOTAL)); do
 	round=$((round + 1))
 	t0=$(date +%s)
 	# Traffic.
-	[[ $(get 10.94.0.2 plain) == 200 ]] || bad "round $round: allowed HTTP failed"
+	[[ $(get 10.94.0.2 plain) == 200 ]] || { diag plain; bad "round $round: allowed HTTP failed"; }
 	[[ $(get 10.94.0.2 SJB-IPS-TEST-CRITICAL) == blocked ]] || bad "round $round: IPS test signature not blocked"
 	root_run "ip netns exec skc timeout 4 bash -c 'echo > /dev/tcp/10.94.0.2/8081'" 2>/dev/null && bad "round $round: a denied port answered"
 	hp=$(root_run "ip netns exec skc python3 -c \"
 import urllib.request
 try: print(urllib.request.urlopen('http://10.94.0.1:18080/plain', timeout=6).status)
 except Exception as e: print('fail', e)\"")
-	[[ $hp == 200 ]] || bad "round $round: hairpin port forward: $hp"
+	[[ $hp == 200 ]] || { diag hairpin; bad "round $round: hairpin port forward: $hp"; }
 	[[ $(root_run 'tail -1 /root/session.log') == *ok* ]] || bad "round $round: the long-lived session was lost: $(root_run 'tail -3 /root/session.log')"
 	# Monitoring.
 	s0=$(now_ms)

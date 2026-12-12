@@ -10,19 +10,28 @@
   boot-ips-traffic.py stream SERVER SRC N     send N lines to the echo server, one at a time;
                                               prints how many came back before it stalled
 
+With PORTLOG=FILE the client also appends "time port path result" to FILE.
+
 The client prints the HTTP status, or "blocked" when no answer comes in time
 (the IPS dropped the request or its reply). /uid's body matches the ET Open
 signature 2100498 (GPL ATTACK_RESPONSE id check returned root); paths with
 SJB-IPS-TEST-<LEVEL> match SJB-OS's test signatures.
 """
 import http.server
+import os
 import socket
 import socketserver
 import sys
 import threading
+import time
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    # A connection the IPS blocks never closes here (the firewall drops the
+    # client's FIN too): without a timeout each one holds a file descriptor for
+    # good, and a soak ran out of them after 1,019 (0.9.21-r02, 2026-12-12).
+    timeout = 30
+
     def do_GET(self):
         body = b"uid=0(root) gid=0(root) groups=0(root)\n" if self.path == "/uid" else b"Welcome through the border.\n"
         self.send_response(200)
@@ -37,8 +46,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def client(server, src, path):
     s = socket.socket()
     s.settimeout(6)
+    port, result = 0, "blocked"
     try:
         s.bind((src, 0))
+        port = s.getsockname()[1]
         s.connect((server, 8080))
         s.sendall(f"GET /{path} HTTP/1.1\r\nHost: {server}\r\nConnection: close\r\n\r\n".encode())
         data = b""
@@ -48,11 +59,15 @@ def client(server, src, path):
                 break
             data += chunk
         line = data.split(b"\r\n", 1)[0].decode(errors="replace")
-        print(line.split(" ")[1] if line.startswith("HTTP/") else "blocked")
+        result = line.split(" ")[1] if line.startswith("HTTP/") else "blocked"
     except OSError:
-        print("blocked")
+        pass
     finally:
         s.close()
+    print(result)
+    if os.environ.get("PORTLOG"):
+        with open(os.environ["PORTLOG"], "a") as f:
+            f.write(f"{int(time.time())} {port} {path} {result}\n")
 
 
 def raw(server, src, text):
