@@ -2668,9 +2668,14 @@ unchanged. The full history lives in `/var/lib/ngfw/revisions/`.
   members. LLDP has no LLDP-MED and no per-interface transmit settings.
 - The remote access VPN has one tunnel (wg0) and is for people's devices
   only: no site-to-site tunnels, no IPv6 inside the tunnel, and no
-  sign-in beyond the device's key (no second factor). Tested in the lab
-  and the QEMU boot test, not yet with phones and laptops across the
-  internet.
+  sign-in beyond the device's key (no second factor). Tested in the lab,
+  the QEMU boot test and with real devices over the internet.
+- After the IPS blocks a connection, the firewall keeps treating it as
+  blocked for about 5 minutes after its last packet. A new connection from
+  the same client address and source port to the same server and port in
+  that time is dropped silently and times out. Clients normally pick a new
+  source port for each connection, so this shows only with clients that
+  reuse ports quickly.
 - Restoring users and roles merges (it never deletes a user or role) and
   applies at once; only the config restore goes through commit and
   rollback.

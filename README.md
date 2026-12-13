@@ -346,12 +346,19 @@ been independently security-tested.
    before the tunnel used the new key), fixed before release, as was an
    AppArmor restriction GitHub's CI found (it doesn't affect the appliance
    today). Boot tests passed: 288 checks upgrading the 0.9.20-r04 image and
-   272 on the fresh OVA. Not yet used by real phones or laptops over the
-   internet. **0.9.21-r02** (2026-12-11) fixes a gap found on ESXi: the web
-   UI couldn't set up the tunnel (the CLI could).
-4. **Final review and soak:** a full review with ChatGPT, the tests it calls
-   for, and every document brought up to date. Fixes go into 0.9.21-r03,
-   and that build then gets a 24-hour soak.
+   272 on the fresh OVA. Steve has since used it with real devices over
+   the internet. **0.9.21-r02** (2026-12-11) fixes a gap found on ESXi: the
+   web UI couldn't set up the tunnel (the CLI could).
+4. **Final review and soak:** done 2026-12-13. ChatGPT's review of 0.9.21-r02
+   found no release-blocking defect, so no r03 was needed. A 24-hour soak
+   of the published r02 bundle (installed on the r01 image, in QEMU) passed:
+   1,440 rounds of traffic, IPS blocks, port forwards, Prometheus and SNMP
+   checks, 288 commits and 205 forced snmpd restarts, with no failure and
+   no restart of the firewall's own services. Memory held at 108 to 122 MB
+   apart from a brief rise during the daily IPS signature update. Earlier
+   attempts didn't count: two were spoiled by the Mac sleeping, and one was
+   stopped when the soak's own test server ran out of file handles (fixed
+   in the test tool, not the product).
 5. **1.0.0-r00:** that reviewed, soaked build, renumbered. No code changes,
    only the version and the docs.
 
