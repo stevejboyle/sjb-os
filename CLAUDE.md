@@ -520,7 +520,10 @@ denial goes with the checked label (deniedLines): denied + label = dropped
 both ways; denied without it (a recheck) = replies dropped, the client's
 next packet meets the rules again, and an allow clears the bit (keepLow,
 allowClear), so a later commit can let it carry on (0.9.20-r03). The IPS
-sets IPSBlockedLabel (ct label 2) as well, which nothing clears. ngfwd's
+sets IPSBlockedLabel (ct label 2) as well, which nothing clears. A new connection from the same client address and port to
+the same server and port, while the blocked entry lives (about 5 minutes
+after its last packet), matches it and times out: a documented limit
+(found by the 0.9.21-r02 soak). ngfwd's
 HTTP servers (mgmt socket, tag API, web UI) close keep-alive connections
 idle for 30 s (newServer, 0.9.20-r03). Tag registration rechecks
 the host's entries, daemon start all.
