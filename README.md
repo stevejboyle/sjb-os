@@ -12,11 +12,11 @@ should rely on.
 > not rely on it to protect production systems. Working code does not
 > establish security effectiveness, resilience, or operational readiness.**
 
-**The short version:** [the product brief](docs/SJB-OS-product-brief.pdf)
-(two-page PDF): what got built, and how building it with AI compares with
-building it the usual way. **The long version:** [the administrator
-guide](docs/SJB-OS-administrator-guide.pdf) (PDF): deploying, configuring
-and running it.
+## Documentation
+
+- [1.0.0 release summary](docs/SJB-OS-release-summary.pdf) — Two pages covering what Steve built, what the tests verified and where to download the OVA.
+- [Product brief](docs/SJB-OS-product-brief.pdf) — A two-page comparison of AI-assisted development and conventional engineering estimates.
+- [Administrator guide](docs/SJB-OS-administrator-guide.pdf) — How to deploy, configure and run SJB-OS.
 
 ## How it was built
 
