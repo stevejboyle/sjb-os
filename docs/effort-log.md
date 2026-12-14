@@ -1,8 +1,21 @@
 # Effort log
 
-Evidence for the thesis: human hours per working feature. One row per working
-session. Human hours are Steve's own time (design, review, testing), logged
-honestly; leave blank rather than guess.
+Steve estimates **48.1 hours of active work** from November 8 through
+December 13, 2026. The 36 calendar days include unattended builds, tests and
+waiting. The estimate covers his design, direction and lab work. It does
+not measure AI compute time or the work behind upstream software.
+
+> I intentionally did not write, or even look at, a single line of code
+> during this whole process. That isn't a good idea, and it isn't how a real
+> software design process should ever work. It's simply an example of where
+> we are today.
+>
+> Steve Boyle, SJB Consulting
+
+[Milestones](#milestones) · [Release verification](#release-verification) ·
+[Historical estimates](#historical-estimates) · [Session record](#session-record)
+
+## Milestones
 
 Human hours are transcript-derived estimates of Steve's active time, not
 stopwatch measurements. Each row counts Steve's own messages in the session
@@ -13,10 +26,10 @@ messages counts in full when the gap is 30 minutes or less, and as 5 minutes
 around the conversation: testing on his own appliance between messages
 counts when the next message came within 30 minutes. Some rows are Steve's own
 estimates, not derived from a transcript; each says so in its notes, and the
-Total row lists them. Where a row's notes say "measured", they
+total combines both methods. Where a row's notes say "measured", they
 mean this transcript method.
 
-Totals, each with its scope (the rows, each rounded to 0.1 h, added up):
+Totals, each with its scope (the rows, at the precision shown, added up):
 
 | Scope | Dates (EST) | Releases | Human hours |
 | --- | --- | --- | --- |
@@ -41,8 +54,107 @@ Totals, each with its scope (the rows, each rounded to 0.1 h, added up):
 | TLS activation on upgrades, 0.9.18-r03 | 2026-11-08 to 2026-11-29 | 57 | 43.1 |
 | Two review fixes, 0.9.18-r04 | 2026-11-08 to 2026-11-29 | 58 | 43.35 |
 | The MIB on SJB Consulting's PEN, 0.9.19-r01 | 2026-11-08 to 2026-12-02 | 59 | 43.6 |
-| Everything to date: the known-issue fixes, 0.9.19-r02 | 2026-11-08 to 2026-12-03 | 60 | 43.85 |
+| Known-issue fixes, 0.9.19-r02 | 2026-11-08 to 2026-12-03 | 60 | 43.85 |
+| Bonds and LLDP, 0.9.20-r01 | 2026-11-08 to 2026-12-04 | 61 | 44.35 |
+| Stabilization, 0.9.20-r04 | 2026-11-08 to 2026-12-05 | 64 | 44.35 |
+| IPS checks, 0.9.20-r05 | 2026-11-08 to 2026-12-06 | 65 | 44.6 |
+| Bond and rollback fixes, 0.9.20-r06 | 2026-11-08 to 2026-12-07 | 66 | 45.1 |
+| WireGuard, 0.9.21-r01 | 2026-11-08 to 2026-12-10 | 67 | 46.35 |
+| Web UI fix, 0.9.21-r02 | 2026-11-08 to 2026-12-11 | 68 | 46.6 |
+| Final review, soak and 1.0.0-r00 | 2026-11-08 to 2026-12-13 | 69 | 48.1 |
 
+## Release verification
+
+The [published release](https://github.com/stevejboyle/sjb-os/releases/tag/v1.0.0-r00)
+and [CI run](https://github.com/stevejboyle/sjb-os/actions/runs/49173725268)
+cover different checks. The table summarizes project lab records. The later
+review checked the distribution files and source separately.
+
+| Build and environment | Workload | Result |
+| --- | --- | --- |
+| 0.9.20-r04, QEMU | 24 hours of decrypted HTTPS with IPS | 143/144 intervals passed. All 1,860,872 workload requests completed, but one separate IPS probe timed out at full CPU. |
+| 0.9.20-r05, ESXi | 24 hours of decrypted HTTPS with IPS on two vCPUs and 6 GB RAM | 144/144 intervals passed. About 9.31 million workload requests completed, all 8,640 IPS probes were blocked. A separate direct-mode baseline had one timeout in 8,038 requests. |
+| 0.9.21-r02 on r01, QEMU | 24.01 hours of traffic, IPS, NAT, persistent sessions, commits, Prometheus and SNMP | 1,440 rounds, 288 commits, 205 forced SNMP daemon restarts and no unexpected failures. This workload did not exercise sustained TLS interception. |
+| 1.0.0-r00, QEMU | Fresh OVA and upgrade from 0.9.21-r01 including rollback | 272/272 fresh checks and 284/284 upgrade checks. The [candidate comparison](https://github.com/stevejboyle/sjb-os/compare/v0.9.21-r02...v1.0.0-r00) shows changes to documentation and two test tools only. |
+
+The release review verified the OVA checksum and internal manifest, the
+upgrade bundle hash and signature, and both update index signatures. It
+also checked the live v2 index. The reviewer did not repeat the boot or
+endurance runs. Of 497 top-level Go tests, 493 passed, three skipped and
+one could not create a Unix socket locally. The race run excluded that test.
+All 131 offline harness checks passed. Neither exercise is a security audit.
+
+- **Testing:** unit tests, network-namespace gates in CI (including
+  established sessions across policy changes), and a QEMU boot test with
+  VMware's device models: end-to-end checks of first boot,
+  policy, application identification, intrusion prevention, TLS
+  decryption, routing, DHCP, upgrades and rollback (every release through
+  0.9.9-r08; since then, version bumps, while revisions run the tests that
+  cover what changed). From a client VM behind the firewall,
+  [`tools/fw-traffic-test.sh`](../tools/fw-traffic-test.sh) exercises App
+  Identification, the IPS and TLS decryption, and
+  [`tools/policy-test.sh`](../tools/policy-test.sh) checks the
+  [best-practice policy](../examples/best-practice.yaml): 47 checks passed,
+  none failed, on Steve's appliance on 2026-11-17. That run predates a
+  2026-11-21 harness fix: its risky-application checks could count a
+  local curl failure, such as an untrusted certificate, as a block. They
+  now count only a refused, dropped or reset connection, and
+  `make harness-test` checks the harnesses' verdicts offline.
+  `deploy/appliance/soak-test.sh` runs the appliance under continuous
+  traffic, monitoring, commits and failures for a set time (20 minutes by
+  default, 24 hours for the long run), recording resource use.
+
+## Historical estimates
+
+The cost and size estimates below describe the **November 25 snapshot**. Development
+continued through December 13, including signed online updates, interface
+bonds and WireGuard. No conventional team built the same release for a
+controlled comparison. These estimates cannot establish a savings percentage.
+
+- **AI cost:** a $20/month Claude Pro plan. The 2.4 billion tokens it
+  used through 2026-11-25 (nearly all cached context, counted from the
+  session transcripts) would cost about $760 at Claude API list prices.
+  ChatGPT's review isn't included.
+- **Size:** on 2026-11-25, about 43,300 lines of Go, C, JavaScript, shell
+  and Python, not counting comments and blank lines: 29,400 product,
+  13,900 tests and test tools (the lab gates and client harnesses), with
+  280 Go test functions. (Counted with a simpler script than the 28,500
+  published for 2026-11-17; it gives 27,700 for that date.)
+- **Low end:** a component-by-component estimate for one senior specialist
+  who already knows this stack: 65 weeks of work plus 20% for integration
+  and testing, about 78 weeks or 3,100 hours. The 65 weeks are the
+  original 49 (6 of them for TLS decryption) plus 16 for what was added
+  after the first milestone: multiple users and roles (3), inbound NAT
+  (2), trunks (1), log forwarding (2), backups (1), the management
+  certificate (1), hairpin NAT (1), IPS exceptions (2), the client
+  test harnesses (1) and monitoring with Prometheus and SNMP (2). Priced at the 90th-percentile US wage for software
+  developers ($214,670 a year), about $147 an hour with benefits: about
+  $460,000. (For the first milestone it was 59 weeks, 2,350 hours and
+  $350,000.)
+- **High end:** the basic COCOMO model (organic mode) applied to the 43,300
+  lines (2026-11-25): 126 person-months, about eight people for about 16
+  months, or 19,100 hours. Priced at the median wage ($64.44 an hour),
+  about $92 an hour with benefits: about $1.8 million. (For the
+  first milestone's 28,500 lines it gave 81 person-months, 12,300 hours
+  and $1.1 million.)
+- **Benefits:** wages are about 70% of what employers pay in total (BLS
+  Employer Costs for Employee Compensation), so wages are divided by 0.7.
+- **Caveats:** COCOMO dates from 1981 and tends to run high for modern
+  code; the low end assumes an expert. Most of the hard work is done by
+  existing open-source engines (nftables, nDPI, Suricata, FRR, Kea), and
+  the line count covers only the new code. Neither estimate prices
+  Steve's own design judgment, and the speed says nothing about whether
+  the result is secure (see the release verification above).
+
+Sources: [BLS Occupational Outlook Handbook, software
+developers](https://www.bls.gov/ooh/computer-and-information-technology/software-developers.htm)
+(May 2025 wages); [BLS Employer Costs for Employee
+Compensation](https://www.bls.gov/news.release/ecec.nr0.htm); Claude API
+list prices for the token figure.
+
+## Session record
+
+The public history starts at 0.9.9-r01. Earlier releases are private.
 Every release through 0.9.9-r08 was boot-tested before it was published.
 Since then (Steve's rule, 2026-11-17), version bumps get the boot test and
 other revisions run the tests that cover their change; each row says which
@@ -125,4 +237,9 @@ ran.
 | 2026-12-09 to 10 | 4 | SJB-OS 0.9.21-r01: remote access VPN over WireGuard (planned with Steve: the appliance makes device keys, split tunnel with full optional, devices belong to SJB-OS users and are tagged while connected, one tunnel). wg0 owned by netdev (wg syncconf), the listen port opened in the input chain, devices' addresses tagged vpn and vpn-user.<user> while connected (a 10 s poll of wg's dump), disabled or deleted users' devices left out of the tunnel; request vpn peer add makes the keys and shows the config and QR code once, keeping only the public key; CLI, web UI page, API, a vpn permission area, metrics, the server key in encrypted backups, wireguard-tools and qrencode shipped, an sjb-migrate undo. The first boot test found one bug (turning WireGuard off and deleting its listen interface in one commit was refused), fixed in 99fc6bc, and three mistakes in the new boot-test steps. Tests: make test, validate, harness, nft -c, a new WireGuard lab gate (29 checks with a real client) and every existing gate; boot tests of the 0.9.20-r04 image upgraded to the bundle (288/288) and the fresh OVA (272/272). Not tested with real devices over the internet. ChatGPT's review found one problem (a server rekey reported success before the tunnel used the new key), fixed in 278ac8b; GitHub's CI found Ubuntu's AppArmor profile for wg blocking its config file, so wg0's config moved to /etc/wireguard (2a99571, 0fbe52c). Rebuilt from 0fbe52c: boot tests 288/288 and 272/272; released 2026-12-10 (index v2 sequence 15). | 1.25 | Steve's estimate. |
 | 2026-12-11 | 4 | SJB-OS 0.9.21-r02: the web UI couldn't set up WireGuard (adding wg0 was refused while WireGuard was off, and turning it on was refused without wg0); wg0 may now be listed while off, and the Interfaces page shows the tunnel's state. Found by Steve on ESXi, who set it up from the CLI meanwhile. Revision build: make test and the WireGuard gate (29/29), no boot test; released 2026-12-11 (index v2 sequence 16) | 0.25 | Steve's estimate |
 | 2026-12-12 to 13 | 4 | The final review and soak before 1.0. ChatGPT's review of 0.9.21-r02 found no release-blocking defect; Steve tested WireGuard with real devices over the internet. The 24-hour soak of the published r02 bundle (on the r01 image, QEMU) passed on the fourth attempt: 24.01 h, 1,440 rounds, 0 unexpected results, 288 commits, 205 snmpd kills all recovered, no ngfwd, IPS or appidd restarts, ngfwd memory 108 to 122 MB hourly (one spike to 305 MB during the daily IPS signature update). Earlier attempts: two spoiled by the Mac sleeping; one stopped at about 18.5 h when the soak's test server ran out of file handles (blocked connections it never closed; fixed in the test tool, 54f45cc), which also showed a known limit: after an IPS block, a new connection reusing the same client port within about 5 minutes times out. The soak tool gained UPGRADE=FILE (614e67d). Docs, guide, brief and roadmap updated. Then SJB-OS 1.0.0-r00, the soaked code renumbered (no code changes since 067720d), built from 13f43b2: boot tests of the 0.9.21-r01 image upgraded (284/284; no kernel update to check) and the fresh OVA (272/272); released 2026-12-13 (index v2 sequence 17). | 1.5 | Steve's estimate. |
-| **Total** | | Phase 0 through 2026-12-13 (the 75 rows above) | **48.1** | The rows, each rounded to 0.1 h except Steve's 0.25 h each for 0.9.18-r02, r03, r04, 0.9.19-r01 and r02 and 0.9.20-r05 Steve's 1.25 h for 0.9.21-r01, 0.25 h for 0.9.21-r02 and 1.5 h for the final review and soak, add to 48.1: 30.6 derived from the transcripts plus Steve's own estimates (0.5 h each for the ChatGPT review in the 0.9.9-r02 row, the 2026-11-21 follow-ups and the 2026-11-23 IPS exception code fix; 1.3 h for 0.9.13-r01; 0.3 h for 0.9.13-r02; 0.8 h for 0.9.13-r03; 1.0 h for 0.9.14-r01; 1.3 h for 0.9.15-r01; 1.3 h for 0.9.16-r01; 1.5 h for 0.9.17-r01; 2.0 h for 0.9.17-r02; 0.5 h for 0.9.17-r03; 0.5 h for 0.9.18-r01; 0.25 h for 0.9.18-r02; 0.25 h for 0.9.18-r03; 0.25 h for 0.9.18-r04; 0.25 h for 0.9.19-r01; 0.25 h for 0.9.19-r02; 0.5 h for 0.9.20-r01; 0.9.20-r02, r03 and r04 negligible, counted as 0; 0.25 h for 0.9.20-r05; the post-r05 boot test and fixes negligible, counted as 0; 0.5 h for 0.9.20-r06; 1.25 h for 0.9.21-r01; 0.25 h for 0.9.21-r02; 1.5 h for the final review and soak). Through 0.9.21-r02 it is 46.6; through 0.9.21-r01 it is 46.35; through 0.9.20-r06 it is 45.1; through 0.9.20-r05 it is 44.6; through 0.9.20-r04 it is 44.35; through 0.9.19-r02 it is 43.85; through 0.9.19-r01 it is 43.6; through 0.9.18-r04 it is 43.35; through 0.9.18-r03 it is 43.1; through 0.9.18-r02 it is 42.85; through 0.9.18-r01 it is 42.6; through 0.9.17-r03 it is 42.1; through 0.9.17-r02 it is 41.6; through 0.9.17-r01 it is 39.6; through 0.9.16-r01 it is 38.1; through 0.9.15-r01 it is 36.8; through 0.9.14-r01 it is 35.5; through 0.9.13-r03 it is 34.5; through 0.9.13-r02 it is 33.7; through 0.9.13-r01 it is 33.4; through 0.9.12-r02 it is 32.1; through 0.9.12-r01 it is 31.6; through 2026-11-21 it is 30.7; through 2026-11-20, 30.0. Through the first full release (0.9.9-r03) it is 22.9; through the nine-day milestone (0.9.9-r08, 2026-11-16) it is 27.3. Earlier versions of this row said 21.7 for the work through r02, which counted the estimate twice (correct figure 21.2), and 23.9 through r06, which undercounted the TLS phase by 0.4 h. Not counted: 0.7 h of questions and tooling between r11 and r12 (SSH login prompts, this log, its PDF, the App Identification traffic script) |
+| **Total** | | 75 entries through 1.0.0-r00 | **48.1** | Approximately 30.6 hours from transcripts plus 17.5 hours of Steve’s estimates. |
+
+The entry below 0.1 hour counts as zero in the rounded total. The log
+excludes 0.7 hours of questions and tooling between r11 and r12. Earlier
+totals double-counted an estimate through r02 and omitted 0.4 hours of
+TLS work through r06. The corrected subtotals are 21.2 and 24.3 hours.

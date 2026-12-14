@@ -1,17 +1,9 @@
 # SJB-OS appliance guide
 
-SJB-OS exists to show how far one person can get building systems software
-by directing AI instead of writing code (see the repo's README for the goal
-and the evidence). This guide is for trying it in a lab.
-
-**An experimental demonstration of AI-generated software for isolated lab
-use. Not a commercial, supported, or production-ready security product. Do
-not rely on it to protect production systems. Working code does not
-establish security effectiveness, resilience, or operational readiness.**
-Its project-specific code was generated with Claude Code under Steve Boyle's
-direction and reviewed with ChatGPT's help; it relies on Linux netfilter,
-nDPI, Suricata, FRRouting, Kea and Debian for the real work (see the repo's
-README).
+This reference covers SJB-OS 1.0.0-r00 for isolated labs. Do not rely on it
+to protect production systems. See the [project overview](../../README.md)
+for the experiment and the [test record](../../docs/effort-log.md#release-verification)
+for release evidence.
 
 SJB-OS (Stops Junk at the Border) is a
 firewall packaged as a VMware OVA, and that is the only supported way to run
@@ -103,6 +95,11 @@ older OVA keeps its size until you change it in ESXi; see
 - The firewall rules load before any interface comes up, on every boot.
 
 ## Web UI
+
+![Security policy table showing ordered rules, zones, applications and actions](../../docs/security-policy.png)
+
+*Security policy in a development build. The examples use sample data.*
+
 
 `https://<mgmt-ip>/`, user `admin`. Everything `fwctl` does, with forms:
 
@@ -1714,6 +1711,11 @@ what happens to QUIC. For an imported CA, pass its certificate with `-C`.
 
 ## Logs
 
+![Threat log entries showing rule, action, severity and signature](../../docs/threat-log.png)
+
+*Threat log from a development build with sample data.*
+
+
 Four logs, under System → **Logs** in the web UI and in the CLI:
 
 - **Data plane (traffic):** one entry per new connection that matches a
@@ -2685,17 +2687,19 @@ unchanged. The full history lives in `/var/lib/ngfw/revisions/`.
 For maintainers. From the repo root:
 
 ```bash
-nix develop                               # or any shell with Go 1.26+
-VERSION=0.3.1 deploy/appliance/build.sh
+nix develop                               # or any shell with Go 1.26.10 or newer
+NO_BUNDLE=1 VERSION=1.0.0-r00 deploy/appliance/build.sh  # local OVA without a signing key
 ```
 
-Output: `build/appliance/sjb-os-<version>.ova`, the signed
-`sjb-os-<version>.upgrade` bundle, and a `.raw` disk for boot tests.
+The build produces `build/appliance/sjb-os-<version>.ova` and a `.raw` disk
+for boot tests. With a signing key, omit `NO_BUNDLE=1` to build the signed
+`sjb-os-<version>.upgrade` bundle as well.
 
 The bundle is signed with the release key at
 `~/.config/sjb-os/upgrade-signing.key` (override with `SIGNING_KEY=`); its
 public half is `rootfs/usr/share/sjb-os/upgrade-keys/sjb-os-release.pub`,
-baked into every image. Without the private key the build skips the bundle.
+baked into every image. Without the private key the build stops unless you set
+`NO_BUNDLE=1` to build just the OVA.
 Keep the key backed up (for example in 1Password): appliances only accept
 bundles it signed, so losing it means the next release needs a redeploy. To
 rotate it, ship a bundle signed with the old key that adds the new `.pub`.

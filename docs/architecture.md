@@ -1,15 +1,8 @@
 # Architecture
 
-SJB-OS is an experiment in how far one person can get building systems
-software by directing AI instead of writing code. This is its design, as
-built: what each part does, how they fit, and the
-build plan by phase. Diagrams are Mermaid, so GitHub renders them. Code
-reviews and Claude sessions rely on it; keep it in step with the code.
-
-Diagrams: [target architecture](#target-architecture),
-[as built in phase 1](#as-built-on-the-appliance),
-[packet path](#packet-path-for-a-new-flow),
-[commit sequence](#commit-sequence), [roadmap](#roadmap).
+This document describes SJB-OS 1.0.0-r00. Start with the [appliance](#as-built-on-the-appliance),
+[packet path](#packet-path-for-a-new-flow) or [commit sequence](#commit-sequence).
+The [roadmap](#roadmap) separates the original gates from shipped features.
 
 ## Deployment model
 
@@ -34,68 +27,24 @@ harness, not a supported way to run the firewall. The operator guide is
 
 ## Layers
 
-| Layer | Components |
+| Layer | Implementation |
 | --- | --- |
-| Management | CLI over SSH, REST API (`apid`), web UI (built early, in ngfwd), external integrations |
-| Control plane | `configd` (commit, compiler), `tagd`, `edld` |
-| Kernel data path | nftables ruleset, conntrack with labels, NFQUEUE, dynamic address sets |
-| Inspection | `appidd` (nDPI), Suricata inline, `logd` → ClickHouse |
+| Management | The web UI, SSH CLI and tag API use `ngfwd`. |
+| Control plane | `ngfwd` validates the candidate, compiles policy and manages revisions and tags. |
+| Data plane | Linux netfilter applies nftables rules, tracks connections and queues selected packets for inspection. |
+| Inspection | `appidd` classifies flows with nDPI, Suricata signals threats and `tlsd` handles selected outbound TLS sessions. |
+| Logging | The appliance uses the local journal and can forward events to a SIEM. |
 
-### Target architecture
+## Target architecture
 
-`configd` is the only writer of policy; tags and external lists change set
-membership only, so they apply without a commit. Dashed boxes are phase 3 or
-external.
+The original design proposed separate services for policy, tags and API
+access. The appliance combines these responsibilities. See the
+[original design diagram](https://github.com/stevejboyle/sjb-os/blob/v1.0.0-r00/docs/architecture.md#target-architecture)
+for the historical proposal.
 
-```mermaid
-flowchart TB
-  subgraph mgmt["Management"]
-    cli["CLI over SSH<br/>set · show · commit"]
-    api["REST API<br/>apid · OpenAPI"]
-    webui["Web UI<br/>phase 3"]
-    integ["Integrations<br/>NAC · SOAR · EDR"]
-  end
-  subgraph ctrl["Control plane"]
-    configd["configd<br/>commit · compiler"]
-    edld["edld<br/>external lists"]
-    tagd["tagd<br/>tag → IP with TTL"]
-  end
-  subgraph kern["Kernel data path"]
-    nft["nftables<br/>rules · conntrack"]
-    nfq["NFQUEUE<br/>new-flow packets"]
-    sets["Dynamic address sets<br/>DAG and EDL members"]
-  end
-  subgraph insp["Inspection (userspace)"]
-    appidd["appidd<br/>nDPI classifier"]
-    suri["Suricata<br/>inline IPS"]
-    logd["logd → ClickHouse<br/>traffic and threat logs"]
-  end
+## As built
 
-  cli --> configd
-  api --> configd
-  webui -.-> api
-  integ -. "tag API" .-> tagd
-  configd -- commit --> nft
-  edld -- "set membership only" --> sets
-  tagd -- "set membership only" --> sets
-  nft --> nfq
-  nft -. "matches" .-> sets
-  nfq -- packets --> appidd
-  nfq -- packets --> suri
-  appidd -- "ct label" --> nft
-  suri -- alerts --> logd
-
-  classDef main fill:#2f6feb22,stroke:#2f6feb,stroke-width:2px
-  classDef future stroke-dasharray:4 4
-  class configd main
-  class webui,integ future
-```
-
-## As built (phase 1)
-
-The design below is the target. Phase 1 simplified it on purpose:
-
-- `configd` and `tagd` are one daemon, `ngfwd`. One mutex serialises every
+- `ngfwd` owns policy and tags. One mutex serialises every
   kernel change, so a commit and a tag registration cannot interleave, and a
   commit writes live tag registrations into the new sets in the same
   transaction.
@@ -178,7 +127,7 @@ The design below is the target. Phase 1 simplified it on purpose:
   networking). FRR arrived as Debian packages inside the upgrade bundle,
   installed in the background by `sjb-packages`. The input chain opens
   TCP 179 only from configured neighbors and OSPF only on OSPF interfaces.
-- Logs, phase 1 style: no logd/ClickHouse yet. The traffic log is the
+- Logs. The traffic log is the
   kernel log lines the ruleset's `log prefix "ngfw <rule> <action> "`
   writes (first packet of each new connection), and the system log is
   ngfwd's own journal plus sshd and the upgrade unit; ngfwd reads both from
@@ -251,7 +200,7 @@ The design below is the target. Phase 1 simplified it on purpose:
 
 ### As built on the appliance
 
-What runs in SJB-OS 0.4.0. One daemon, one lock, one nftables table.
+This diagram focuses on management and policy. The next section covers inspection.
 
 ```mermaid
 flowchart TB
@@ -300,58 +249,34 @@ flowchart TB
   class commit,reg main
 ```
 
-Limits: IPv4 only; application rules skipped until phase 2; the input chain
-is fixed policy, not configurable; config edited as YAML, not `set` commands.
-
 ## Components
 
-| Component | Owns | Built on | Interface |
-| --- | --- | --- | --- |
-| `configd` | Candidate/running config, validation, commit, rollback, history | Go, SQLite | gRPC internally; REST via `apid` |
-| Policy compiler | Config → nftables ruleset, Suricata config, App Identification map | Go, `nft -f` atomic load | Library inside `configd` |
-| `tagd` | Tag → IP registrations with TTL | Go, nftables netlink, SQLite | REST `/api/v1/tags`; XML user-ID `uid-message` |
-| `appidd` | Flow classification, app ID into ct label | C, nDPI, NFQUEUE | ct label out; app catalog file |
-| IPS | Signature inspection | Suricata inline, ET Open | `eve.json` |
-| `edld` | External dynamic lists | Go | nftables sets |
-| `logd` | Traffic and threat logs | conntrack events, `eve.json`, ClickHouse | SQL; search via `apid` |
-| `apid` + CLI | REST API, `set`/`show`/`commit` CLI, later web UI | Go | HTTPS + API keys; SSH |
+The web UI and `fwctl` share the same configuration and commit logic.
+The compiler applies nftables rules as an atomic batch. The appliance
+stores numbered revisions on disk. Live tag changes update address sets
+without requiring a policy commit.
 
 ## Packet path for a new flow
 
-Phase 2 target. Phase 1 stops after the zone, address, tag and port rules.
+For a forwarded flow, classification and enforcement happen at different
+points. A rule can permit initial packets while the application is unknown.
+A later classification can change the decision.
 
 ```mermaid
-flowchart TB
-  arrive["Packet arrives"] --> known{"Flow already<br/>classified?"}
-  known -- yes --> fast["Fast path<br/>kernel forwards; flow offload"]
-  known -- "no, new flow" --> rules["Rules: zone, address, tag, port<br/>app unknown yet: allow as incomplete"]
-  rules -- denied --> drop1["Drop + traffic log"]
-  rules --> queue["NFQUEUE: appidd and Suricata<br/>first packets of the flow"]
-  queue -- "signature hit" --> drop2["Drop + threat log"]
-  queue --> label["App identified, ct label set<br/>nDPI, within the first few packets"]
-  label --> app{"Rule allows<br/>this app?"}
-  app -- "no (app-shift)" --> reset["Reset + traffic log"]
-  app -- yes --> allow["Allow<br/>Suricata inspects, then bypasses"]
-  allow -. "later packets" .-> fast
-
-  classDef bad stroke:#cf222e,stroke-width:1.5px
-  classDef good stroke:#1a7f37,stroke-width:1.5px
-  classDef main fill:#2f6feb22,stroke:#2f6feb,stroke-width:2px
-  class drop1,drop2,reset bad
-  class fast good
-  class allow main
+flowchart TD
+  A["Forwarded packet"] --> B["Classify eligible flows with appidd"]
+  B --> C{"Policy permits traffic?"}
+  C -- No --> D["Drop or reset"]
+  C -- Yes --> E{"IPS profile assigned?"}
+  E -- No --> F["Forward"]
+  E -- Yes --> G["Suricata marks matching traffic"]
+  G --> H{"Profile blocks severity?"}
+  H -- Yes --> I["Drop and record threat"]
+  H -- No --> F
 ```
 
-1. Packet arrives. If the flow is already classified, the kernel forwards it
-   (fast path, flow offload).
-2. New flow: match zone, address, tag and service rules. Denied → drop and log.
-   Allowed → continue as "application incomplete".
-3. First packets go through NFQUEUE to `appidd` and Suricata. Signature hit →
-   drop and threat log.
-4. `appidd` identifies the app and sets a conntrack label.
-5. Rules re-match on the app (app-shift). Not allowed → reset and log.
-   Allowed → Suricata inspects to its stream depth, then bypasses; later
-   packets take the fast path.
+This diagram assumes inspection services are running. For the additional
+proxy path, see [TLS decryption](#tls-decryption-as-built-099-r04-to-r06).
 
 ### App Identification as built (step 1: visibility)
 
@@ -584,7 +509,8 @@ every subprocess has a time limit.
   `wg0`. Config: `wireguard` (on/off, listen interface and port, endpoint,
   split networks or full tunnel, DNS) and the top-level `wireguard_peers`
   (name, user, public key, address); wg0 is listed under `interfaces` with
-  its zone and address like any interface. The server key is
+  its zone and address. Since 0.9.21-r02 the UI can save this entry before
+  enabling the tunnel. The device exists only while enabled. The server key is
   `/etc/ngfw/wireguard/wg0.key` (0600), made at the first commit with it on
   (`internal/wireguard`, X25519 from crypto/ecdh). netdev owns the link of
   kind wireguard: creates it, writes `/etc/wireguard/sjb-os-wg0.conf`
@@ -642,7 +568,7 @@ changed unnoticed.
 
 ## Commit sequence
 
-As built in phase 1 (Suricata and `appidd` reloads arrive in phase 2):
+The sequence shows the core policy transaction. It omits inspection service reloads.
 
 ```mermaid
 sequenceDiagram
@@ -691,43 +617,17 @@ sequenceDiagram
 Tag registrations and EDL updates change set membership only, never the
 ruleset, so they apply in milliseconds without a commit.
 
-## Example compilation
-
-A rule "zone users → internet, source DAG quarantine, app bittorrent, deny"
-compiles to roughly:
-
-```
-set dag_quarantine { type ipv4_addr; flags timeout; }
-chain fwd_users_internet {
-  ip saddr @dag_quarantine ct label app_bittorrent drop
-}
-```
-
 ## Roadmap
 
-Phases 0 and 1 are done (in days rather than the planned six weeks; see
-[effort-log.md](effort-log.md)), and the web UI and in-place upgrades were
-pulled forward from phase 3. Each phase ends at a gate test, not a feature
-list.
+| Original milestone | Outcome at 1.0 |
+| --- | --- |
+| Lab and build | Automated builds and namespace tests run in CI. |
+| Stateful policy | The tag API and rollback met the original functional gate. |
+| Application policy and IPS | Both shipped. The planned packet-capture replay suite remains open. |
+| Management and availability | The UI and upgrades shipped. Interface bond failover does not provide appliance HA or session synchronization. The 1 Gbps IPS target remains unverified. |
+| Optional TLS work | Outbound decryption shipped. Inbound decryption remains outside the release. |
 
-```mermaid
-flowchart LR
-  p0["<b>0 · Lab, skeleton</b><br/>repo and CLAUDE.md<br/>namespace test lab<br/>config schema<br/>CI<br/><i>done</i>"]
-  p1["<b>1 · Stateful core</b><br/>commit and rollback<br/>zones, rules, NAT<br/>tag API: REST + XML user-ID<br/>VMware OVA<br/>web UI, in-place upgrades<br/><i>done</i>"]
-  p2["<b>2 · NGFW features</b><br/>App Identification via nDPI<br/>inline IPS, ET Open<br/>logs in ClickHouse<br/>external lists"]
-  p3["<b>3 · Polish and HA</b><br/>more UI<br/>HA pair, session sync<br/>user identity via tag API<br/>performance tests"]
-  p0 --> p1 --> p2 --> p3
-  p0 -.- g0(["Gate: one command builds and tests the lab"])
-  p1 -.- g1(["Gate: tag API blocks a host in under 1 s; rollback restores"])
-  p2 -.- g2(["Gate: PCAP suite passes; apps denied by name; test signatures drop"])
-  p3 -.- g3(["Gate: failover keeps sessions; 1 Gbps with IPS on"])
-
-  classDef done fill:#1a7f3722,stroke:#1a7f37
-  classDef main fill:#2f6feb22,stroke:#2f6feb,stroke-width:2px
-  class p0,p1 done
-  class p2 main
-```
-
-Optional phase 4, open-ended: TLS forward-proxy decryption (0.9.9-r04
-to r06: see [TLS decryption as built](#tls-decryption-as-built-099-r04-to-r06))
-and custom App Identification signatures.
+Potential follow-up work includes directory sign-in, site-to-site WireGuard,
+ACME, DNS security and high availability. These are proposals without a
+release schedule. See the [test record](effort-log.md#release-verification)
+for measured results.

@@ -17,7 +17,7 @@ before 0.9.9 lives in a private archive repo; don't reference old commits.
 
 The VMware OVA (deploy/appliance) is the only way anyone runs this. Assume
 every user deploys the OVA on ESXi/vCenter with three networks (mgmt, inside,
-outside) and manages it over SSH and the tag API on mgmt.
+outside) and manages it through the web UI, SSH and the tag API on mgmt.
 
 - User-facing docs describe the appliance only: no instructions for running
   ngfwd on a hand-built host, a laptop or a container.
@@ -34,7 +34,9 @@ outside) and manages it over SSH and the tag API on mgmt.
 - The namespace lab and the container gate exist only to test the code in CI
   and during development. They are not a deployment path.
 - The operator guide is deploy/appliance/README.md. Update it with any
-  user-visible change.
+  user-visible change. Keep the printable administrator guide aligned at release.
+  The two-page release summary is the public overview. Record test evidence
+  and estimates in docs/effort-log.md and link to them from the README.
 - New config fields need an entry in `internal/cliconf/schema.go` so
   configure mode can set them and Tab can complete them.
 - Anything the CLI can do, the web UI should be able to do, and the other

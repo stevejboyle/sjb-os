@@ -3,7 +3,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: SJB brand band on top (logo, product, tagline), one column of panels (topology drawing, addressing and routing, policy, checklist), brand footer. One deliberate light look, as on the SJB-OS product brief. */
+/* Layout: SJB brand band on top (logo, product, tagline), one column of panels (topology drawing, addressing and routing, policy, checklist), brand footer. One deliberate light look, as on the release summary. */
 :root {
   color-scheme: light;
   --navy: #15212F;        /* SJB navy */
@@ -90,7 +90,7 @@ footer.band .inner { padding-block: 14px; justify-content: space-between; font-s
     </div>
     <div class="band-meta">
       <div class="chip">Lab design</div>
-      <div>Version 0.9.10-r02</div>
+      <div>DMZ and eBGP example</div>
       <div>SJB Consulting</div>
     </div>
   </div>
@@ -100,7 +100,7 @@ footer.band .inner { padding-block: 14px; justify-content: space-between; font-s
 <main class="inner">
   <div class="intro">
     <h1>Lab topology: inside, DMZ and outside with eBGP</h1>
-    <p class="lead">SJB-OS (AS 65244) peers with the upstream router (AS 65534) on outside and announces only the DMZ. Inside stays private behind an outbound allow-list and leaves NATed; the DMZ's web server is routed by its real address. Config: <code>examples/lab-dmz-bgp.yaml</code>; tests: <code>tools/lab-test.sh</code>.</p>
+    <p class="lead">SJB-OS (AS 65244) peers with the upstream router (AS 65534) on outside and announces only the DMZ. Inside stays private behind an outbound allow-list and leaves NATed; the DMZ's web server is routed by its real address. Config: <code>examples/lab-dmz-bgp.yaml</code>; tests: <code>tools/lab-test.sh</code>. The earlier <code>lab/lab-dmz-bgp.yaml</code> example uses the same networks without the syslog server.</p>
   </div>
 
   <section class="panel diagram" aria-label="Topology diagram">
