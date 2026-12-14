@@ -14,7 +14,7 @@ Do not rely on it to protect production systems.
 
 - [Release summary (2-page PDF)](docs/SJB-OS-product-brief.pdf) covers the build, test results, limitations and direct OVA download.
 - [Administrator guide (PDF)](docs/SJB-OS-administrator-guide.pdf) covers deployment and operation. The [online reference](deploy/appliance/README.md) includes build instructions and command examples.
-- [Effort log](docs/effort-log.md) records Steve’s estimated 48.1 active hours across 69 releases and explains the historical engineering estimates.
+- [Effort log](docs/effort-log.md) records Steve’s estimated 48.1 active hours across 69 releases to 1.0.0-r00 (49.6 with his live test of it on ESXi) and explains the historical engineering estimates.
 - [Architecture](docs/architecture.md) traces how the appliance applies policy. The [DMZ lab diagram](docs/lab-dmz-bgp-topology.html) illustrates the [BGP example](examples/lab-dmz-bgp.yaml).
 
 ## What got built

@@ -1,8 +1,9 @@
 # Effort log
 
-Steve's active work from November 8 through December 13, 2026 comes to
-about **48.1 hours**: 30.6 estimated from the session transcripts and 17.5
-from his own estimates. The 36 calendar days include unattended builds, tests and
+Steve's active work from November 8 through December 13, 2026, the
+1.0.0-r00 release, comes to about **48.1 hours**: 30.6 estimated from the
+session transcripts and 17.5 from his own estimates. His live test of the
+release on December 14 brings the total to 49.6. The 36 calendar days include unattended builds, tests and
 waiting. The estimate covers his design, direction and lab work. It does
 not measure AI compute time or the work behind upstream software.
 
@@ -63,6 +64,7 @@ Totals, each with its scope (the rows, at the precision shown, added up):
 | WireGuard, 0.9.21-r01 | 2026-11-08 to 2026-12-10 | 67 | 46.35 |
 | Web UI fix, 0.9.21-r02 | 2026-11-08 to 2026-12-11 | 68 | 46.6 |
 | Final review, soak and 1.0.0-r00 | 2026-11-08 to 2026-12-13 | 69 | 48.1 |
+| Live test of 1.0.0-r00 on ESXi | 2026-11-08 to 2026-12-14 | 69 | 49.6 |
 
 ## Release verification
 
@@ -77,6 +79,7 @@ review checked the distribution files and source separately.
 | 0.9.20-r05, ESXi | 24 hours of decrypted HTTPS with IPS on two vCPUs and 6 GB RAM | 144/144 intervals passed. About 9.31 million workload requests completed, and every IPS probe was blocked. |
 | 0.9.21-r02 on r01, QEMU | 24.01 hours of traffic, IPS, NAT, persistent sessions, commits, Prometheus and SNMP | 1,440 rounds, 288 commits, 205 forced SNMP daemon restarts and no unexpected failures. This workload did not exercise sustained TLS interception. |
 | 1.0.0-r00, QEMU | Fresh OVA and upgrade from 0.9.21-r01 including rollback | 272/272 fresh checks and 284/284 upgrade checks. The [candidate comparison](https://github.com/stevejboyle/sjb-os/compare/v0.9.21-r02...v1.0.0-r00) shows changes to documentation and two test tools only. |
+| 1.0.0-r00, ESXi (Steve's appliance) | Online update from 0.9.21-r02, then every feature tested live by Steve | Installed and working. |
 
 The release review verified the OVA checksum and internal manifest, the
 upgrade bundle hash and signature, and both update index signatures. It
@@ -238,7 +241,8 @@ ran.
 | 2026-12-09 to 10 | 4 | SJB-OS 0.9.21-r01: remote access VPN over WireGuard (planned with Steve: the appliance makes device keys, split tunnel with full optional, devices belong to SJB-OS users and are tagged while connected, one tunnel). wg0 owned by netdev (wg syncconf), the listen port opened in the input chain, devices' addresses tagged vpn and vpn-user.<user> while connected (a 10 s poll of wg's dump), disabled or deleted users' devices left out of the tunnel; request vpn peer add makes the keys and shows the config and QR code once, keeping only the public key; CLI, web UI page, API, a vpn permission area, metrics, the server key in encrypted backups, wireguard-tools and qrencode shipped, an sjb-migrate undo. The first boot test found one bug (turning WireGuard off and deleting its listen interface in one commit was refused), fixed in 99fc6bc, and three mistakes in the new boot-test steps. Tests: make test, validate, harness, nft -c, a new WireGuard lab gate (29 checks with a real client) and every existing gate; boot tests of the 0.9.20-r04 image upgraded to the bundle (288/288) and the fresh OVA (272/272). Not tested with real devices over the internet. ChatGPT's review found one problem (a server rekey reported success before the tunnel used the new key), fixed in 278ac8b; GitHub's CI found Ubuntu's AppArmor profile for wg blocking its config file, so wg0's config moved to /etc/wireguard (2a99571, 0fbe52c). Rebuilt from 0fbe52c: boot tests 288/288 and 272/272; released 2026-12-10 (index v2 sequence 15). | 1.25 | Steve's estimate. |
 | 2026-12-11 | 4 | SJB-OS 0.9.21-r02: the web UI couldn't set up WireGuard (adding wg0 was refused while WireGuard was off, and turning it on was refused without wg0); wg0 may now be listed while off, and the Interfaces page shows the tunnel's state. Found by Steve on ESXi, who set it up from the CLI meanwhile. Revision build: make test and the WireGuard gate (29/29), no boot test; released 2026-12-11 (index v2 sequence 16) | 0.25 | Steve's estimate |
 | 2026-12-12 to 13 | 4 | The final review and soak before 1.0. ChatGPT's review of 0.9.21-r02 found no release-blocking defect; Steve tested WireGuard with real devices over the internet. The 24-hour soak of the published r02 bundle (on the r01 image, QEMU) passed on the fourth attempt: 24.01 h, 1,440 rounds, 0 unexpected results, 288 commits, 205 snmpd kills all recovered, no ngfwd, IPS or appidd restarts, ngfwd memory 108 to 122 MB hourly (one spike to 305 MB during the daily IPS signature update). Earlier attempts: two spoiled by the Mac sleeping; one stopped at about 18.5 h when the soak's test server ran out of file handles (blocked connections it never closed; fixed in the test tool, 54f45cc), which also showed a known limit: after an IPS block, a new connection reusing the same client port within about 5 minutes times out. The soak tool gained UPGRADE=FILE (614e67d). Docs, guide, brief and roadmap updated. Then SJB-OS 1.0.0-r00, the soaked code renumbered (no code changes since 067720d), built from 13f43b2: boot tests of the 0.9.21-r01 image upgraded (284/284; no kernel update to check) and the fresh OVA (272/272); released 2026-12-13 (index v2 sequence 17). | 1.5 | Steve's estimate. |
-| **Total** | | 75 entries through 1.0.0-r00 | **48.1** | Approximately 30.6 hours from transcripts plus 17.5 hours of Steve’s estimates. |
+| 2026-12-14 | 4 | Steve installed 1.0.0-r00 on his ESXi appliance through the online update (index v2 sequence 17) and tested all functionality live. | 1.5 | Steve's estimate. |
+| **Total** | | 76 entries through the live test of 1.0.0-r00 | **49.6** | Approximately 30.6 hours from transcripts plus 19.0 hours of Steve’s estimates. |
 
 Sessions Steve called negligible count as zero. The log
 excludes 0.7 hours of questions and tooling between r11 and r12. Earlier
