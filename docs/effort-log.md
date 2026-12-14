@@ -1,7 +1,8 @@
 # Effort log
 
-Steve estimates **48.1 hours of active work** from November 8 through
-December 13, 2026. The 36 calendar days include unattended builds, tests and
+Steve's active work from November 8 through December 13, 2026 comes to
+about **48.1 hours**: 30.6 estimated from the session transcripts and 17.5
+from his own estimates. The 36 calendar days include unattended builds, tests and
 waiting. The estimate covers his design, direction and lab work. It does
 not measure AI compute time or the work behind upstream software.
 
@@ -72,8 +73,8 @@ review checked the distribution files and source separately.
 
 | Build and environment | Workload | Result |
 | --- | --- | --- |
-| 0.9.20-r04, QEMU | 24 hours of decrypted HTTPS with IPS | 143/144 intervals passed. All 1,860,872 workload requests completed, but one separate IPS probe timed out at full CPU. |
-| 0.9.20-r05, ESXi | 24 hours of decrypted HTTPS with IPS on two vCPUs and 6 GB RAM | 144/144 intervals passed. About 9.31 million workload requests completed, all 8,640 IPS probes were blocked. A separate direct-mode baseline had one timeout in 8,038 requests. |
+| 0.9.20-r04, QEMU | 24 hours of decrypted HTTPS with IPS | 143/144 intervals passed. All 1,860,872 workload requests completed, but one separate IPS probe timed out at full CPU. The TLS baselines that followed (QEMU, 2026-12-06) had one direct-mode timeout in 8,038 requests. |
+| 0.9.20-r05, ESXi | 24 hours of decrypted HTTPS with IPS on two vCPUs and 6 GB RAM | 144/144 intervals passed. About 9.31 million workload requests completed, and every IPS probe was blocked. |
 | 0.9.21-r02 on r01, QEMU | 24.01 hours of traffic, IPS, NAT, persistent sessions, commits, Prometheus and SNMP | 1,440 rounds, 288 commits, 205 forced SNMP daemon restarts and no unexpected failures. This workload did not exercise sustained TLS interception. |
 | 1.0.0-r00, QEMU | Fresh OVA and upgrade from 0.9.21-r01 including rollback | 272/272 fresh checks and 284/284 upgrade checks. The [candidate comparison](https://github.com/stevejboyle/sjb-os/compare/v0.9.21-r02...v1.0.0-r00) shows changes to documentation and two test tools only. |
 
@@ -239,7 +240,7 @@ ran.
 | 2026-12-12 to 13 | 4 | The final review and soak before 1.0. ChatGPT's review of 0.9.21-r02 found no release-blocking defect; Steve tested WireGuard with real devices over the internet. The 24-hour soak of the published r02 bundle (on the r01 image, QEMU) passed on the fourth attempt: 24.01 h, 1,440 rounds, 0 unexpected results, 288 commits, 205 snmpd kills all recovered, no ngfwd, IPS or appidd restarts, ngfwd memory 108 to 122 MB hourly (one spike to 305 MB during the daily IPS signature update). Earlier attempts: two spoiled by the Mac sleeping; one stopped at about 18.5 h when the soak's test server ran out of file handles (blocked connections it never closed; fixed in the test tool, 54f45cc), which also showed a known limit: after an IPS block, a new connection reusing the same client port within about 5 minutes times out. The soak tool gained UPGRADE=FILE (614e67d). Docs, guide, brief and roadmap updated. Then SJB-OS 1.0.0-r00, the soaked code renumbered (no code changes since 067720d), built from 13f43b2: boot tests of the 0.9.21-r01 image upgraded (284/284; no kernel update to check) and the fresh OVA (272/272); released 2026-12-13 (index v2 sequence 17). | 1.5 | Steve's estimate. |
 | **Total** | | 75 entries through 1.0.0-r00 | **48.1** | Approximately 30.6 hours from transcripts plus 17.5 hours of Steve’s estimates. |
 
-The entry below 0.1 hour counts as zero in the rounded total. The log
+Sessions Steve called negligible count as zero. The log
 excludes 0.7 hours of questions and tooling between r11 and r12. Earlier
 totals double-counted an estimate through r02 and omitted 0.4 hours of
 TLS work through r06. The corrected subtotals are 21.2 and 24.3 hours.

@@ -154,10 +154,11 @@ undoing earlier steps on failure (recovery state in Status if it can't);
 FRR, Kea, the IPS and interfaces converge afterwards with warnings. Its tag registry
 maps tags to IPs by writing nftables set elements with timeouts; tag and EDL
 changes never touch the ruleset, so they need no commit. One mutex in
-`internal/daemon` serialises every kernel change. Later: `appidd` (C, nDPI,
-NFQUEUE) classifies flows into a conntrack label that rules match on;
-Suricata runs inline on NFQUEUE; `logd` ships conntrack events and eve.json to
-ClickHouse.
+`internal/daemon` serialises every kernel change. `appidd` (C, nDPI,
+NFQUEUE) classifies flows into the conntrack mark that rules match on;
+Suricata runs inline on NFQUEUE; `tlsd` handles outbound TLS decryption.
+Logs stay in the local journal and can be forwarded to a SIEM
+(internal/logfwd); there is no logd or ClickHouse.
 
 Phase 1 deliberately simplified the design doc: configd and tagd are one
 process (`ngfwd`), revisions are files not SQLite, the management API is
