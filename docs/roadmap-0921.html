@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SJB-OS next development priorities</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+@page { size: 8.5in 11in; margin: 0.35in 0.55in; }
+:root { --navy:#15212F; --copper:#C2884A; --copper-t:#8A5A26; --ink:#1B2430; --muted:#4A5562; --line:#D9D3C9; --soft:#F6F3EE; --band:#EFE6D8; }
+html,body { margin:0; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+body { font-family:'IBM Plex Sans','Helvetica Neue',Arial,sans-serif; color:var(--ink); font-size:9.4pt; line-height:1.3; }
+header { background:var(--navy); color:#fff; border-radius:8px; padding:10px 16px; display:flex; align-items:center; gap:14px; }
+header svg { width:40px; height:40px; flex-shrink:0; }
+header h1 { margin:0; font-size:17pt; font-weight:700; }
+header p { margin:3px 0 0; color:#C9D1DB; font-size:9.5pt; }
+header .tag { margin-left:auto; text-align:right; font-size:8.5pt; color:#C9D1DB; white-space:nowrap; }
+header .tag b { color:var(--copper); font-weight:600; }
+.done { margin:10px 0 2px; background:var(--soft); border-radius:6px; padding:8px 12px; font-size:9.3pt; color:var(--muted); }
+.done b { color:var(--navy); }
+h2 { margin:10px 0 4px; font-size:10.5pt; font-weight:600; letter-spacing:.8px; text-transform:uppercase; color:var(--copper-t); border-bottom:1px solid var(--line); padding-bottom:3px; }
+table { width:100%; border-collapse:collapse; }
+td { vertical-align:top; padding:3px 6px 3px; border-bottom:1px solid #E4DED4; }
+td.n { width:22px; padding-right:0; }
+td.n span { display:inline-block; width:20px; height:20px; line-height:20px; text-align:center; border-radius:50%; background:var(--navy); color:#fff; font-size:9pt; font-weight:600; }
+td.what b { color:var(--navy); font-size:10.5pt; }
+td.what div { color:var(--muted); font-size:8.8pt; margin-top:2px; }
+td.size { width:44px; text-align:center; }
+td.size span { display:inline-block; font-family:'IBM Plex Mono',monospace; font-size:8.5pt; font-weight:500; border:1px solid var(--copper); color:var(--copper-t); border-radius:4px; padding:1px 5px; }
+tr.next td { background:var(--band); }
+.next-note { margin:8px 0 0; border-left:3px solid var(--copper); padding:6px 10px; background:var(--soft); font-size:9.5pt; }
+.foot { margin-top:8px; display:grid; grid-template-columns:1fr 1fr; gap:18px; font-size:9pt; color:var(--muted); }
+.foot b { color:var(--navy); }
+table.out td.k { width:62px; padding-right:4px; }
+table.out td.k span { display:inline-block; font-family:'IBM Plex Mono',monospace; font-size:7.5pt; font-weight:500; letter-spacing:.5px; border-radius:3px; padding:1px 5px; background:var(--soft); color:var(--copper-t); border:1px solid var(--line); }
+table.out td { font-size:8.7pt; padding:2px 6px; }
+.steps { counter-reset:none; }
+.phase { margin:9px 0 3px; display:flex; align-items:baseline; gap:8px; }
+.phase b { color:var(--navy); font-size:10.5pt; }
+.phase span { font-size:8.5pt; color:var(--muted); }
+ol.st { margin:2px 0 4px 0; padding-left:20px; }
+ol.st li { margin:2px 0; font-size:9pt; }
+ol.st li i { color:var(--muted); font-style:normal; }
+.who { display:inline-block; font-family:'IBM Plex Mono',monospace; font-size:7.2pt; font-weight:500; border-radius:3px; padding:0 4px; margin-right:4px; vertical-align:1px; }
+.who.s { background:var(--navy); color:#fff; }
+.who.c { background:var(--soft); color:var(--copper-t); border:1px solid var(--line); }
+.st-done { display:inline-block; font-family:'IBM Plex Mono',monospace; font-size:7.2pt; font-weight:600; border-radius:3px; padding:0 4px; margin-right:4px; vertical-align:1px; background:#2F6B3F; color:#fff; }
+.st-run { display:inline-block; font-family:'IBM Plex Mono',monospace; font-size:7.2pt; font-weight:600; border-radius:3px; padding:0 4px; margin-right:4px; vertical-align:1px; background:var(--copper); color:#fff; }
+ol.st li.d { color:var(--muted); }
+.box { margin:8px 0 0; border:1px solid var(--line); border-radius:6px; padding:7px 12px; font-size:9pt; }
+.box b { color:var(--navy); }
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 240 240" aria-hidden="true">
+    <rect width="240" height="240" fill="#15212F" rx="28"/>
+    <rect x="4" y="4" width="232" height="232" rx="26" fill="none" stroke="#2E3D50" stroke-width="4"/>
+    <path d="M 96,52 L 52,52 L 52,96" fill="none" stroke="#C2884A" stroke-width="12"/>
+    <path d="M 144,188 L 188,188 L 188,144" fill="none" stroke="#C2884A" stroke-width="12"/>
+    <text x="120" y="122" font-family="IBM Plex Sans, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="62" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">SJB</text>
+  </svg>
+  <div>
+    <h1>SJB-OS: what to build next</h1>
+    <p>Prioritized development items (Steve's order, 2026-12-03); 1.0.0-r00 released 2026-12-13: the reviewed, soaked 0.9.21-r02 code, renumbered</p>
+  </div>
+  <div class="tag"><b>Roadmap</b><br>github.com/stevejboyle/sjb-os<br>2026-12-13</div>
+</header>
+
+<h2>Priority order</h2>
+<table>
+<tr><td class="n"><span>1</span></td><td class="what"><b>Directory sign-in</b><div>LDAP first, then RADIUS and SAML/OIDC for the web UI: phase 2 of multi-user. OIDC needs the lab CA.</div></td><td class="size"><span>M–L</span></td></tr>
+<tr><td class="n"><span>2</span></td><td class="what"><b>ACME for the management certificate</b><div>Automatic issue and renewal from step-ca or Let's Encrypt, on 0.9.12's certificate import. Waits on the lab CA.</div></td><td class="size"><span>M</span></td></tr>
+<tr><td class="n"><span>3</span></td><td class="what"><b>DNS security and URL categories</b><div>A sinkhole for known-bad domains, then category-based web rules on the threat-list and decryption plumbing. Needs domain-list sources.</div></td><td class="size"><span>L</span></td></tr>
+<tr><td class="n"><span>4</span></td><td class="what"><b>High availability</b><div>An active/passive pair with state sync. The biggest and riskiest, and the least useful in a lab.</div></td><td class="size"><span>L</span></td></tr>
+</table>
+
+<h2>Still open</h2>
+<table class="out">
+<tr><td class="k"><span>LIMIT</span></td><td>For a few minutes after the IPS blocks a connection, a new one from the same client port to the same server times out. Rare; documented in the guide as a known limit.</td></tr>
+</table>
+
+
+<div class="foot">
+  <div><b>Sizes</b> are relative to inbound NAT (M), which took one session to plan and build: S is smaller, L is several sessions.</div>
+  <div><b>Out of scope:</b> IPv6 (until further notice) and AWS/Azure (deferred); the lab CA is lab infrastructure.</div>
+</div>
+
+</body>
+</html>
